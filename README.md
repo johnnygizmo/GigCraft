@@ -1,0 +1,57 @@
+# GigCraft
+
+GigCraft is an early Rust/egui Nashville Number System chart editor. It supports a basic chart view, section names, chord editing, and versioned JSON file open/save.
+
+## Run on desktop
+
+```powershell
+cargo run
+```
+
+## Run in a browser
+
+Install the `wasm32-unknown-unknown` Rust target and Trunk, then run:
+
+```powershell
+trunk serve
+```
+
+## Chart model
+
+Choose **Open...** to load a chart and **Save as...** to save one (download on the web). Edit the title, optional composer, major key, time signature, tempo, and section names directly. Changing the time signature does not alter existing chords; adjust their durations as needed. Select a chord to edit its degree, quality, slash bass, or duration, or add another chord to the measure. Select a measure and use **Remove measure** in its options to delete it. If this leaves an ending bracket incomplete, update its markers before saving. Durations are expressed as fractions of a quarter-note beat. If a measure exceeds its time signature, adjust its chord durations before saving.
+
+The note beneath each chord shows its duration; select a note-value button or enter a fraction in the chord editor. Choose **Normal**, **Dotted**, or **Triplet** for a note value. Dotted notes last 3/2 of the selected value; triplets last 2/3. Within each measure, three consecutive triplets are automatically grouped with a slur and one 3 in both the editor and rendered chart, even when their note values differ. Remaining triplets each show a 3. Groups never cross measure boundaries; scroll horizontally within a narrow measure to reach all its grouped chords. The options are mutually exclusive. Changing note values retains the selected modifier. A custom fraction matching one of these values is recognized automatically; otherwise, choose a note value before applying a modifier. Other custom durations use a quarter note with a fractional multiplier. Measures with too few or too many beats are tinted pink and labeled. Incomplete measures can still be saved; overfull measures must be corrected before saving.
+
+With a chord selected, press **1–7** to set its degree. Press its current number repeatedly to cycle natural, flat, and sharp; changing numbers resets the accidental to natural. Press **Delete** to remove the selected chord. A number pressed on a "No chord" event turns it into a major chord.
+
+Press a quality shortcut repeatedly to cycle through its group (or enter the group at its first quality):
+
+- **Shift+M**: major, maj7, maj9, 6, 6/9
+- **M**: minor, m6, m7, m9, m11, m13
+- **D**: 7, 9, 7b9, 7#9, 11, 13, 7sus4
+- **A**: add2, add4, add6, add9
+- **S**: sus2, sus4, 7sus4
+
+Quality shortcuts preserve the chord's root, bass, duration, and markings; they do not change a "No chord" event. Typing in a text field, other modifiers, open menus, preview, and dialogs take precedence over chord shortcuts.
+
+The chart and its controls scroll independently. Drag the divider between them to resize the controls pane. Open **Chart options** to choose section dividers, vertical barlines between measures, individual chord-quality naming styles, and score spacing. Repeat signs replace the ordinary barline at their boundary; line breaks do not add a barline at the end of a row. Adjust gutters between chords, measures, and groups of four; the vertical space between sections; space before and after section headings; and place headings above the music or in a left column with an adjustable gap. Spacing is in SVG units. A zero chord gutter packs chords within a measure as closely as their markings and callouts allow; measure columns remain aligned. Select a measure heading or chord to edit its repeat, coda, numbered-ending, and line-break markers, which also appear in the editor. A line break starts a new row before that measure and restarts the group of four. Mark the first and last measures of each ending within a section; multiple ending numbers are supported. A close repeat's count is the number of additional repeats: one means play twice and shows no multiplier, while two means play three times and shows ×2.
+
+The diminished naming option also applies to diminished sevenths (`dim7` or the diminished symbol with 7) and half-diminished sevenths (`m7b5` or the half-diminished symbol with 7). Symbol-style diminished marks use Leland in the editor and rendered score.
+
+Select a chord and choose **None**, **Choke**, **Push**, or **Hold** under **Chord marking**. These options are mutually exclusive. Choke and push use Leland symbols above the chord; hold encloses it in a diamond sized to the complete chord. The editor, preview, and SVG export show the selected marking.
+
+Add one callout to a section, measure, or chord using its callout checkbox. Enter multiline text and choose above/below placement and optional boxing. A section callout appears above its first row or below its last row. Chord callouts are marked by a dot in the editor and shown on hover. Long lines wrap in the rendered score; an empty enabled callout must be filled in or disabled before saving.
+
+Choose Letter, Legal, Tabloid, or A4 paper under **Chart options**. Charts default to one page; if the chart overflows, enable additional pages, reduce the scale percentage, or select **Fit chart to one page**. Fit ignores the percentage and additional-pages option, shrinking as needed, down to 10%. Additional pages flow automatically at measure-row boundaries.
+
+Choose **Preview** to see the rendered pages in-app, or **Export SVG...** to save them as scalable images. Multi-page exports create a separate SVG per page: the chosen filename for page one and `-2`, `-3`, etc. for subsequent pages. Existing numbered files are not overwritten; if a later page fails, the error reports how many pages were already saved. Browsers may restrict multiple downloads, so permit them and verify every file. Both preview and export use the same chart layout, with aligned columns within each section, a circled key, and the tempo marking. Chord glyphs, including Leland sharps and flats, are outlined in the SVG for consistent rendering. Triplets and fractional time-signature beats show small notes above the chords; dotted values retain their dots. Whole-beat durations retain beat ticks when rhythm marks are needed. Custom fractional-beat durations without a supported note value can be saved but must be changed to a standard, dotted, or triplet note before preview or export. Incomplete measures are labeled and show their entered durations. Correct validation errors before previewing or exporting. Exporting does not save the editable chart. PDF and PNG export are not yet supported.
+
+The editor warns before replacing unsaved edits and before closing a desktop window with unsaved edits. Browser downloads cannot be confirmed by the app, so verify the download completed; the editor will continue to show the chart as unsaved. Browser autosave and close-tab warnings are not implemented yet.
+
+Chart documents are versioned JSON. Older charts are upgraded on open and marked unsaved. A legacy minor key is converted to its relative major without changing the saved chord numbers; save the chart to retain the upgrade. The library API validates time signatures, section labels, ending brackets, and chord durations before accepting JSON input.
+
+## Design reference
+
+The app structure and token-based egui theming take inspiration from [ArtCraft](https://github.com/storytold/artcraft), licensed under Apache-2.0. GigCraft's implementation and score layout are purpose-built for Nashville charts.
+
+Music symbols use the supplied [Leland font](https://github.com/MuseScoreFonts/Leland), distributed under the SIL Open Font License 1.1. Include the upstream license and copyright notices when distributing bundled releases.
