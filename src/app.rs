@@ -28,6 +28,123 @@ struct Selection {
     chord: usize,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ChartDrag {
+    Chord(Selection),
+    Measure { section: usize, measure: usize },
+    Section(usize),
+}
+
+fn chart_drop_target(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    before: ChartDrag,
+    after: ChartDrag,
+    vertical: bool,
+    target: &mut Option<ChartDrag>,
+) {
+    let Some(source) = egui::DragAndDrop::payload::<ChartDrag>(ui.ctx()) else {
+        return;
+    };
+    if std::mem::discriminant(source.as_ref()) != std::mem::discriminant(&before) {
+        return;
+    }
+    let Some(pointer) = ui.ctx().input(|input| input.pointer.interact_pos()) else {
+        return;
+    };
+    if !ui.is_enabled() || !rect.intersect(ui.clip_rect()).contains(pointer) {
+        return;
+    }
+    let is_after = if vertical {
+        pointer.y >= rect.center().y
+    } else {
+        pointer.x >= rect.center().x
+    };
+    *target = Some(if is_after { after } else { before });
+    let points = if vertical {
+        let y = if is_after { rect.bottom() } else { rect.top() };
+        [Pos2::new(rect.left(), y), Pos2::new(rect.right(), y)]
+    } else {
+        let x = if is_after { rect.right() } else { rect.left() };
+        [Pos2::new(x, rect.top()), Pos2::new(x, rect.bottom())]
+    };
+    ui.painter()
+        .line_segment(points, Stroke::new(3.0, theme::ACCENT));
+}
+
+fn drag_handle(ui: &mut egui::Ui, item: ChartDrag, description: &str) {
+    let response = ui
+        .add(egui::Button::new("⋮").small().sense(Sense::drag()))
+        .on_hover_text(description);
+    response.dnd_set_drag_payload(item);
+}
+
+fn chord_drag_target(
+    ui: &egui::Ui,
+    response: &egui::Response,
+    selection: Selection,
+    target: &mut Option<ChartDrag>,
+) {
+    response.dnd_set_drag_payload(ChartDrag::Chord(selection));
+    chart_drop_target(
+        ui,
+        response.rect,
+        ChartDrag::Chord(selection),
+        ChartDrag::Chord(Selection {
+            chord: selection.chord + 1,
+            ..selection
+        }),
+        false,
+        target,
+    );
+}
+
+fn scroll_during_drag(ui: &egui::Ui, vertical: bool) {
+    if !egui::DragAndDrop::has_payload_of_type::<ChartDrag>(ui.ctx()) {
+        return;
+    }
+    let Some(pointer) = ui.ctx().input(|input| input.pointer.hover_pos()) else {
+        return;
+    };
+    let rect = ui.clip_rect();
+    if !rect.contains(pointer) {
+        return;
+    }
+    let (position, min, max) = if vertical {
+        (pointer.y, rect.top(), rect.bottom())
+    } else {
+        (pointer.x, rect.left(), rect.right())
+    };
+    let delta = if position < min + 24.0 {
+        14.0
+    } else if position > max - 24.0 {
+        -14.0
+    } else {
+        return;
+    };
+    ui.scroll_with_delta_animation(
+        if vertical {
+            Vec2::new(0.0, delta)
+        } else {
+            Vec2::new(delta, 0.0)
+        },
+        egui::style::ScrollAnimation::none(),
+    );
+    ui.ctx().request_repaint();
+}
+
+fn reordered_index(index: usize, from: usize, to: usize) -> usize {
+    if index == from {
+        to
+    } else if from < index && index <= to {
+        index - 1
+    } else if to <= index && index < from {
+        index + 1
+    } else {
+        index
+    }
+}
+
 const DURATION_NOTE_SIZE: f32 = 28.0;
 
 struct DurationGalleys {
@@ -298,7 +415,8 @@ fn paint_chord_button(
         (duration_top + duration_height + 8.0).max(76.0),
         |(_, height)| height,
     );
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(width, height), Sense::click_and_drag());
     if selected || response.hovered() {
         let fill = if selected {
             ui.visuals().selection.bg_fill
@@ -388,7 +506,7 @@ fn paint_chord_button(
         format!("\nCallout: {}", callout.text)
     });
     response.on_hover_text(format!(
-        "Edit {text} · duration {}/{} quarter-note beats{callout}",
+        "Edit or drag {text} · duration {}/{} quarter-note beats{callout}",
         chord.duration.numerator, chord.duration.denominator
     ))
 }
@@ -399,6 +517,7 @@ fn triplet_group_buttons(
     selected: Option<usize>,
     options: &ChartOptions,
     scroll_to_selected: bool,
+    mut chord_response: impl FnMut(&mut egui::Ui, usize, &egui::Response),
 ) -> (Option<usize>, Option<egui::Rect>) {
     let layouts: Vec<_> = chords
         .iter()
@@ -442,6 +561,7 @@ fn triplet_group_buttons(
                     layout,
                     Some((duration_top, height)),
                 );
+                chord_response(ui, index, &response);
                 centers.push(response.rect.center().x);
                 if scroll_to_selected && selected == Some(index) {
                     scroll_target = Some(response.rect);
@@ -750,6 +870,7 @@ impl GigCraftApp {
 
     fn show_chart(&mut self, ui: &mut egui::Ui) {
         let scroll_to_selection = std::mem::take(&mut self.scroll_to_selection);
+        let mut drop_target = None;
         egui::ScrollArea::vertical()
             .id_salt("chart_scroll")
             .auto_shrink([false, false])
@@ -792,7 +913,8 @@ impl GigCraftApp {
                                     let mut add_measure = false;
                                     let mut add_empty_chord = None;
                                     let section = &mut self.chart.sections[section_index];
-                                    ui.horizontal_wrapped(|ui| {
+                                    let header = ui.horizontal_wrapped(|ui| {
+                                        drag_handle(ui, ChartDrag::Section(section_index), "Drag to reorder this section");
                                         ui.label(
                                             RichText::new("Section")
                                                 .strong()
@@ -806,6 +928,18 @@ impl GigCraftApp {
                                             add_measure = true;
                                         }
                                     });
+                                    chart_drop_target(
+                                        ui,
+                                        header.response.rect,
+                                        ChartDrag::Section(section_index),
+                                        ChartDrag::Section(section_index + 1),
+                                        true,
+                                        &mut drop_target,
+                                    );
+                                    if section.measures.is_empty() {
+                                        let target = ChartDrag::Measure { section: section_index, measure: 0 };
+                                        chart_drop_target(ui, header.response.rect, target, target, false, &mut drop_target);
+                                    }
                                     ui.push_id(("section_callout", section_index), |ui| {
                                         callout_editor(ui, "Section callout", &mut section.callout);
                                     });
@@ -863,8 +997,9 @@ impl GigCraftApp {
                                                     .show(ui, |ui| {
                                                         ui.vertical(|ui| {
                                                             ui.set_width(measure_width);
-                                                            if ui
-                                                                .selectable_label(
+                                                            let header = ui.horizontal_wrapped(|ui| {
+                                                                drag_handle(ui, ChartDrag::Measure { section: section_index, measure: measure_index }, "Drag to move this measure");
+                                                                ui.selectable_label(
                                                                     self.measure_selection
                                                                         == Some((
                                                                             section_index,
@@ -877,8 +1012,16 @@ impl GigCraftApp {
                                                                     .small()
                                                                     .color(theme::PAPER_MUTED),
                                                                 )
-                                                                .clicked()
-                                                            {
+                                                            });
+                                                            chart_drop_target(
+                                                                ui,
+                                                                header.response.rect,
+                                                                ChartDrag::Measure { section: section_index, measure: measure_index },
+                                                                ChartDrag::Measure { section: section_index, measure: measure_index + 1 },
+                                                                false,
+                                                                &mut drop_target,
+                                                            );
+                                                            if header.inner.clicked() {
                                                                 self.measure_selection = Some((
                                                                     section_index,
                                                                     measure_index,
@@ -961,7 +1104,9 @@ impl GigCraftApp {
                                                                         let selected = self.selection
                                                                             .filter(|selection| selection.section == section_index && selection.measure == measure_index && group.contains(&selection.chord))
                                                                             .map(|selection| selection.chord - group.start);
-                                                                        let (clicked, target) = triplet_group_buttons(ui, &measure.chords[group.clone()], selected, &chart_options, scroll_to_selection);
+                                                                        let (clicked, target) = triplet_group_buttons(ui, &measure.chords[group.clone()], selected, &chart_options, scroll_to_selection, |ui, index, response| {
+                                                                            chord_drag_target(ui, response, Selection { section: section_index, measure: measure_index, chord: group.start + index }, &mut drop_target);
+                                                                        });
                                                                         if target.is_some() {
                                                                             scroll_target = target;
                                                                         }
@@ -985,6 +1130,7 @@ impl GigCraftApp {
                                                                             == Some(selection),
                                                                         &chart_options,
                                                                     );
+                                                                    chord_drag_target(ui, &response, selection, &mut drop_target);
                                                                     if scroll_to_selection && self.selection == Some(selection) {
                                                                         scroll_target = Some(response.rect);
                                                                         response.scroll_to_me(None);
@@ -1000,13 +1146,13 @@ impl GigCraftApp {
                                                                     }
                                                                     chord_index += 1;
                                                                 }
-                                                                if measure.chords.is_empty()
-                                                                    && ui
-                                                                        .button("+ Chord")
-                                                                        .clicked()
-                                                                {
-                                                                    add_empty_chord =
-                                                                        Some(measure_index);
+                                                                if measure.chords.is_empty() {
+                                                                    let response = ui.button("+ Chord");
+                                                                    let target = ChartDrag::Chord(Selection { section: section_index, measure: measure_index, chord: 0 });
+                                                                    chart_drop_target(ui, response.rect, target, target, false, &mut drop_target);
+                                                                    if response.clicked() {
+                                                                        add_empty_chord = Some(measure_index);
+                                                                    }
                                                                 }
                                                                 if measure.close_repeat {
                                                                     ui.label(
@@ -1028,6 +1174,7 @@ impl GigCraftApp {
                                                                     .show(ui, |ui| {
                                                                         ui.set_max_width(measure_width);
                                                                         draw_chords(ui);
+                                                                        scroll_during_drag(ui, false);
                                                                     });
                                                             }
                                                         });
@@ -1080,8 +1227,16 @@ impl GigCraftApp {
                         if let Some(rect) = scroll_target {
                             ui.scroll_to_rect(rect, None);
                         }
+                        scroll_during_drag(ui, true);
                     });
             });
+        if ui.input(|input| input.pointer.any_released())
+            && let Some(target) = drop_target
+            && let Some(source) = egui::DragAndDrop::take_payload::<ChartDrag>(ui.ctx())
+        {
+            self.move_chart_item(*source, target);
+            ui.ctx().request_repaint();
+        }
     }
 
     fn show_controls(&mut self, ui: &mut egui::Ui) {
@@ -1398,6 +1553,141 @@ impl GigCraftApp {
         };
     }
 
+    fn move_chart_item(&mut self, source: ChartDrag, target: ChartDrag) {
+        match (source, target) {
+            (ChartDrag::Chord(from), ChartDrag::Chord(to)) => {
+                let source_measure = self
+                    .chart
+                    .sections
+                    .get(from.section)
+                    .and_then(|section| section.measures.get(from.measure));
+                let target_measure = self
+                    .chart
+                    .sections
+                    .get(to.section)
+                    .and_then(|section| section.measures.get(to.measure));
+                if !source_measure.is_some_and(|measure| from.chord < measure.chords.len())
+                    || !target_measure.is_some_and(|measure| to.chord <= measure.chords.len())
+                {
+                    self.status = Some((
+                        true,
+                        "Cannot move chord: the source or destination no longer exists.".to_owned(),
+                    ));
+                    return;
+                }
+                let same_measure = from.section == to.section && from.measure == to.measure;
+                let index = to.chord - usize::from(same_measure && from.chord < to.chord);
+                if same_measure && from.chord == index {
+                    return;
+                }
+                let chord = self.chart.sections[from.section].measures[from.measure]
+                    .chords
+                    .remove(from.chord);
+                self.chart.sections[to.section].measures[to.measure]
+                    .chords
+                    .insert(index, chord);
+                self.selection = Some(Selection { chord: index, ..to });
+                self.measure_selection = Some((to.section, to.measure));
+            }
+            (
+                ChartDrag::Measure {
+                    section: from_section,
+                    measure: from,
+                },
+                ChartDrag::Measure {
+                    section: to_section,
+                    measure: to,
+                },
+            ) => {
+                let source_section = self.chart.sections.get(from_section);
+                let target_section = self.chart.sections.get(to_section);
+                if !source_section.is_some_and(|section| from < section.measures.len())
+                    || !target_section.is_some_and(|section| to <= section.measures.len())
+                {
+                    self.status = Some((
+                        true,
+                        "Cannot move measure: the source or destination no longer exists."
+                            .to_owned(),
+                    ));
+                    return;
+                }
+                let same_section = from_section == to_section;
+                let index = to - usize::from(same_section && from < to);
+                if same_section && from == index {
+                    return;
+                }
+                let selected_chord = self
+                    .selection
+                    .filter(|selection| {
+                        selection.section == from_section && selection.measure == from
+                    })
+                    .map(|selection| selection.chord);
+                let measure = self.chart.sections[from_section].measures.remove(from);
+                self.chart.sections[to_section]
+                    .measures
+                    .insert(index, measure);
+                self.selection = selected_chord.map(|chord| Selection {
+                    section: to_section,
+                    measure: index,
+                    chord,
+                });
+                self.measure_selection = Some((to_section, index));
+            }
+            (ChartDrag::Section(from), ChartDrag::Section(to)) => {
+                if from >= self.chart.sections.len() || to > self.chart.sections.len() {
+                    self.status = Some((
+                        true,
+                        "Cannot move section: the source or destination no longer exists."
+                            .to_owned(),
+                    ));
+                    return;
+                }
+                let index = to - usize::from(from < to);
+                if from == index {
+                    return;
+                }
+                let section = self.chart.sections.remove(from);
+                self.chart.sections.insert(index, section);
+                if let Some(selection) = &mut self.selection {
+                    selection.section = reordered_index(selection.section, from, index);
+                }
+                if let Some((section, _)) = &mut self.measure_selection {
+                    *section = reordered_index(*section, from, index);
+                }
+            }
+            _ => {
+                self.status = Some((
+                    true,
+                    "Cannot drop this item at that destination.".to_owned(),
+                ));
+                return;
+            }
+        }
+
+        let issues = self.chart.validate();
+        self.status = if issues.is_empty() {
+            None
+        } else {
+            let details = issues
+                .iter()
+                .take(3)
+                .map(|issue| format!("{}: {}", issue.path, issue.message))
+                .collect::<Vec<_>>()
+                .join("\n");
+            let more = if issues.len() > 3 {
+                "\nSee save for remaining issues."
+            } else {
+                ""
+            };
+            Some((
+                true,
+                format!(
+                    "Move completed. Fix chart validation issues before saving:\n{details}{more}"
+                ),
+            ))
+        };
+    }
+
     fn arrow_chord_shortcut(&mut self, selection: Selection, right: bool, insert: bool) {
         let Some(measure) = self
             .chart
@@ -1462,6 +1752,7 @@ impl GigCraftApp {
 
     fn handle_chord_shortcuts(&mut self, context: &egui::Context) {
         if self.selection.is_none()
+            || egui::DragAndDrop::has_any_payload(context)
             || self.pending.is_some()
             || self.confirm_open
             || self.confirm_close
@@ -2188,6 +2479,347 @@ mod tests {
             preview_textures: Vec::new(),
             preview_error: None,
         }
+    }
+
+    fn chart_frame(
+        app: &mut GigCraftApp,
+        context: &egui::Context,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
+        let mut output = context.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    Pos2::ZERO,
+                    Vec2::new(1200.0, 1000.0),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| app.show_chart(ui),
+        );
+        output.textures_delta.clear();
+        output
+    }
+
+    fn chart_text_centers(output: &egui::FullOutput, label: &str) -> Vec<Pos2> {
+        output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.job.text == label => {
+                    Some(text.pos + text.galley.mesh_bounds.center().to_vec2())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn drag_chart(app: &mut GigCraftApp, context: &egui::Context, from: Pos2, to: Pos2) {
+        chart_frame(
+            app,
+            context,
+            vec![
+                egui::Event::PointerMoved(from),
+                egui::Event::PointerButton {
+                    pos: from,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        chart_frame(app, context, vec![egui::Event::PointerMoved(to)]);
+        chart_frame(
+            app,
+            context,
+            vec![
+                egui::Event::PointerButton {
+                    pos: to,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerGone,
+            ],
+        );
+    }
+
+    #[test]
+    fn chord_drag_moves_into_another_measure_and_warns_when_overfull() {
+        let context = egui::Context::default();
+        theme::apply(&context);
+        let mut app = app();
+        let source = &mut app.chart.sections[0].measures[0].chords[0];
+        source.marking = ChordMarking::Hold;
+        source.callout = Some(Callout {
+            text: "keep".into(),
+            ..Callout::default()
+        });
+        let original = source.clone();
+        if let ChordSymbol::Degree { root, .. } =
+            &mut app.chart.sections[0].measures[1].chords[0].chord
+        {
+            root.degree = Degree::Two;
+        }
+        let output = chart_frame(&mut app, &context, Vec::new());
+        let from = chart_text_centers(&output, "1")[0];
+        let to = chart_text_centers(&output, "2")[0] - Vec2::new(12.0, 0.0);
+        drag_chart(&mut app, &context, from, to);
+        assert!(app.chart.sections[0].measures[0].chords.is_empty());
+        assert_eq!(app.chart.sections[0].measures[1].chords[0], original);
+        assert_eq!(
+            app.selection,
+            Some(Selection {
+                section: 0,
+                measure: 1,
+                chord: 0
+            })
+        );
+        assert_eq!(app.measure_selection, Some((0, 1)));
+        assert!(
+            app.status
+                .as_ref()
+                .is_some_and(|(error, message)| *error && message.contains("exceed"))
+        );
+    }
+
+    #[test]
+    fn measure_and_section_handles_move_items_across_sections() {
+        let context = egui::Context::default();
+        theme::apply(&context);
+        let mut app = app();
+        app.chart.sections[0].measures.truncate(1);
+        app.chart.sections[0].measures[0].coda = true;
+        let mut second = app.chart.sections[0].clone();
+        second.name = "Chorus".into();
+        second.measures[0].coda = false;
+        app.chart.sections.push(second);
+        app.selection = Some(Selection {
+            section: 0,
+            measure: 0,
+            chord: 0,
+        });
+        app.measure_selection = Some((0, 0));
+        let output = chart_frame(&mut app, &context, Vec::new());
+        let handles = chart_text_centers(&output, "⋮");
+        assert_eq!(handles.len(), 4);
+        let headings = chart_text_centers(&output, "MEASURE 1");
+        drag_chart(
+            &mut app,
+            &context,
+            handles[1],
+            headings[1] + Vec2::new(10.0, 0.0),
+        );
+        assert!(app.chart.sections[0].measures.is_empty());
+        assert_eq!(app.chart.sections[1].measures.len(), 2);
+        assert!(app.chart.sections[1].measures[1].coda);
+        assert_eq!(
+            app.selection,
+            Some(Selection {
+                section: 1,
+                measure: 1,
+                chord: 0
+            })
+        );
+        assert_eq!(app.measure_selection, Some((1, 1)));
+
+        let output = chart_frame(&mut app, &context, Vec::new());
+        let handles = chart_text_centers(&output, "⋮");
+        assert_eq!(handles.len(), 4);
+        drag_chart(
+            &mut app,
+            &context,
+            handles[0],
+            handles[1] + Vec2::new(0.0, 5.0),
+        );
+        assert_eq!(app.chart.sections[0].name, "Chorus");
+        assert_eq!(app.chart.sections[1].name, "Verse");
+        assert_eq!(
+            app.selection,
+            Some(Selection {
+                section: 0,
+                measure: 1,
+                chord: 0
+            })
+        );
+        assert_eq!(app.measure_selection, Some((0, 1)));
+    }
+
+    #[test]
+    fn triplet_chord_drag_can_fill_an_empty_measure_and_escape_cancels() {
+        let context = egui::Context::default();
+        theme::apply(&context);
+        let mut app = app();
+        app.chart.sections[0].measures.truncate(2);
+        let measure = &mut app.chart.sections[0].measures[0];
+        let mut triplet = measure.chords[0].clone();
+        triplet.duration = BeatDuration::new(1, 3).unwrap();
+        measure.chords = vec![triplet.clone(), triplet.clone(), triplet];
+        if let ChordSymbol::Degree { root, .. } = &mut measure.chords[2].chord {
+            root.degree = Degree::Seven;
+        }
+        let moved = measure.chords[2].clone();
+        app.chart.sections[0].measures[1].chords.clear();
+        let output = chart_frame(&mut app, &context, Vec::new());
+        let from = chart_text_centers(&output, "7")[0];
+        let to = chart_text_centers(&output, "+ Chord")[0];
+        chart_frame(
+            &mut app,
+            &context,
+            vec![
+                egui::Event::PointerMoved(from),
+                egui::Event::PointerButton {
+                    pos: from,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        chart_frame(&mut app, &context, vec![egui::Event::PointerMoved(to)]);
+        chart_frame(
+            &mut app,
+            &context,
+            vec![key_event(
+                egui::Key::Escape,
+                true,
+                false,
+                egui::Modifiers::NONE,
+            )],
+        );
+        chart_frame(
+            &mut app,
+            &context,
+            vec![egui::Event::PointerButton {
+                pos: to,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert_eq!(app.chart.sections[0].measures[0].chords.len(), 3);
+        assert!(app.chart.sections[0].measures[1].chords.is_empty());
+        drag_chart(&mut app, &context, from, to);
+        assert_eq!(app.chart.sections[0].measures[0].chords.len(), 2);
+        assert_eq!(app.chart.sections[0].measures[1].chords, vec![moved]);
+    }
+
+    #[test]
+    fn measure_drag_can_fill_an_empty_section() {
+        let context = egui::Context::default();
+        theme::apply(&context);
+        let mut app = app();
+        app.chart.sections[0].measures.truncate(1);
+        app.chart.add_section();
+        let output = chart_frame(&mut app, &context, Vec::new());
+        let handles = chart_text_centers(&output, "⋮");
+        assert_eq!(handles.len(), 3);
+        drag_chart(&mut app, &context, handles[1], handles[2]);
+        assert!(app.chart.sections[0].measures.is_empty());
+        assert_eq!(app.chart.sections[1].measures.len(), 1);
+        assert_eq!(app.measure_selection, Some((1, 0)));
+    }
+
+    #[test]
+    fn dragging_near_the_chart_edge_scrolls_the_chart() {
+        let context = egui::Context::default();
+        theme::apply(&context);
+        let mut app = app();
+        for _ in 0..24 {
+            app.chart.add_measure(0);
+        }
+        let output = chart_frame(&mut app, &context, Vec::new());
+        let initial_y = chart_text_centers(&output, "MEASURE 1")[0].y;
+        let from = chart_text_centers(&output, "1")[0];
+        chart_frame(
+            &mut app,
+            &context,
+            vec![
+                egui::Event::PointerMoved(from),
+                egui::Event::PointerButton {
+                    pos: from,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        chart_frame(
+            &mut app,
+            &context,
+            vec![egui::Event::PointerMoved(Pos2::new(200.0, 990.0))],
+        );
+        let mut output = chart_frame(&mut app, &context, Vec::new());
+        for _ in 0..6 {
+            output = chart_frame(&mut app, &context, Vec::new());
+        }
+        assert!(
+            chart_text_centers(&output, "MEASURE 1")
+                .first()
+                .is_none_or(|point| point.y < initial_y)
+        );
+    }
+
+    #[test]
+    fn moves_handle_reordering_empty_destinations_and_ending_warnings() {
+        let mut app = app();
+        app.chart.sections[0].measures.truncate(2);
+        let chord = app.chart.sections[0].measures[0].chords[0].clone();
+        let mut second_chord = chord.clone();
+        second_chord.marking = ChordMarking::Push;
+        app.chart.sections[0].measures[0]
+            .chords
+            .push(second_chord.clone());
+        app.move_chart_item(
+            ChartDrag::Chord(Selection {
+                section: 0,
+                measure: 0,
+                chord: 0,
+            }),
+            ChartDrag::Chord(Selection {
+                section: 0,
+                measure: 0,
+                chord: 2,
+            }),
+        );
+        assert_eq!(
+            app.chart.sections[0].measures[0].chords,
+            vec![second_chord, chord]
+        );
+        app.chart.sections[0].measures[1].chords.clear();
+        app.move_chart_item(
+            ChartDrag::Chord(Selection {
+                section: 0,
+                measure: 0,
+                chord: 1,
+            }),
+            ChartDrag::Chord(Selection {
+                section: 0,
+                measure: 1,
+                chord: 0,
+            }),
+        );
+        assert_eq!(app.chart.sections[0].measures[1].chords.len(), 1);
+        app.chart.sections[0].measures[0].ending_start = vec![1];
+        app.chart.sections[0].measures[1].ending_end = true;
+        app.chart.add_section();
+        app.move_chart_item(
+            ChartDrag::Measure {
+                section: 0,
+                measure: 0,
+            },
+            ChartDrag::Measure {
+                section: 1,
+                measure: 0,
+            },
+        );
+        assert_eq!(app.chart.sections[1].measures[0].ending_start, vec![1]);
+        assert!(app.chart.sections[0].measures[0].ending_end);
+        assert!(
+            app.status
+                .as_ref()
+                .is_some_and(|(error, message)| *error && message.contains("ending"))
+        );
     }
 
     #[test]
@@ -3555,8 +4187,15 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    clicked =
-                        triplet_group_buttons(ui, &chords, None, &ChartOptions::default(), false).0
+                    clicked = triplet_group_buttons(
+                        ui,
+                        &chords,
+                        None,
+                        &ChartOptions::default(),
+                        false,
+                        |_, _, _| {},
+                    )
+                    .0
                 },
             );
             output.textures_delta.clear();

@@ -26,6 +26,8 @@ With a chord selected, press **1–7** to set its degree. Press its current numb
 
 Press **Left** or **Right** to select the previous or next chord, including across measures and sections; navigation stops at the chart ends. Press **Shift+Left** or **Shift+Right** to insert and select a chord before or after the selected chord in the same measure. The new chord copies the symbol, duration, and marking, but not the callout. Inserting a chord may make the measure overfull.
 
+Drag a chord onto either side of another chord to move it, including into another measure; drop it on **+ Chord** to fill an empty measure. Use the **⋮** handles to drag measures before or after another measure, or sections above or below another section. Drop a measure on an empty section heading to move it there. Drag near a chart edge to scroll; press **Escape** to cancel. Moves retain markings and callouts. Moves that overfill a measure or leave ending brackets invalid are allowed and show validation warnings.
+
 Press a quality shortcut repeatedly to cycle through its group (or enter the group at its first quality):
 
 - **Shift+M**: major, maj7, maj9, 6, 6/9
