@@ -24,6 +24,8 @@ The note beneath each chord shows its duration; select a note-value button or en
 
 With a chord selected, press **1–7** to set its degree. Press its current number repeatedly to cycle natural, flat, and sharp; changing numbers resets the accidental to natural. Press **Delete** to remove the selected chord. A number pressed on a "No chord" event turns it into a major chord.
 
+Press **Left** or **Right** to select the previous or next chord, including across measures and sections; navigation stops at the chart ends. Press **Shift+Left** or **Shift+Right** to insert and select a chord before or after the selected chord in the same measure. The new chord copies the symbol, duration, and marking, but not the callout. Inserting a chord may make the measure overfull.
+
 Press a quality shortcut repeatedly to cycle through its group (or enter the group at its first quality):
 
 - **Shift+M**: major, maj7, maj9, 6, 6/9

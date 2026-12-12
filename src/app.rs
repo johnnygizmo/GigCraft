@@ -21,7 +21,7 @@ use crate::{
     svg, theme,
 };
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Selection {
     section: usize,
     measure: usize,
@@ -398,7 +398,8 @@ fn triplet_group_buttons(
     chords: &[ChordEvent],
     selected: Option<usize>,
     options: &ChartOptions,
-) -> Option<usize> {
+    scroll_to_selected: bool,
+) -> (Option<usize>, Option<egui::Rect>) {
     let layouts: Vec<_> = chords
         .iter()
         .map(|chord| chord_button_layout(ui, chord, options, true))
@@ -426,6 +427,7 @@ fn triplet_group_buttons(
     let width = layouts.iter().map(|layout| layout.width).sum::<f32>()
         + ui.spacing().item_spacing.x * chords.len().saturating_sub(1) as f32;
     let mut clicked = None;
+    let mut scroll_target = None;
     ui.allocate_ui_with_layout(
         Vec2::new(width, height),
         Layout::left_to_right(Align::Min),
@@ -441,6 +443,10 @@ fn triplet_group_buttons(
                     Some((duration_top, height)),
                 );
                 centers.push(response.rect.center().x);
+                if scroll_to_selected && selected == Some(index) {
+                    scroll_target = Some(response.rect);
+                    response.scroll_to_me(None);
+                }
                 if response.clicked() {
                     clicked = Some(index);
                 }
@@ -471,7 +477,7 @@ fn triplet_group_buttons(
             );
         },
     );
-    clicked
+    (clicked, scroll_target)
 }
 
 fn duration_preset_button(
@@ -515,6 +521,7 @@ pub struct GigCraftApp {
     chart: ChartDocument,
     saved_chart: ChartDocument,
     selection: Option<Selection>,
+    scroll_to_selection: bool,
     measure_selection: Option<(usize, usize)>,
     pending: Option<PendingFile>,
     confirm_open: bool,
@@ -535,6 +542,7 @@ impl GigCraftApp {
             saved_chart: chart.clone(),
             chart,
             selection: None,
+            scroll_to_selection: false,
             measure_selection: None,
             pending: None,
             confirm_open: false,
@@ -741,10 +749,12 @@ impl GigCraftApp {
     }
 
     fn show_chart(&mut self, ui: &mut egui::Ui) {
+        let scroll_to_selection = std::mem::take(&mut self.scroll_to_selection);
         egui::ScrollArea::vertical()
             .id_salt("chart_scroll")
             .auto_shrink([false, false])
             .show(ui, |ui| {
+                let mut scroll_target = None;
                 Frame::new()
                     .inner_margin(egui::Margin::symmetric(24, 20))
                     .show(ui, |ui| {
@@ -951,7 +961,11 @@ impl GigCraftApp {
                                                                         let selected = self.selection
                                                                             .filter(|selection| selection.section == section_index && selection.measure == measure_index && group.contains(&selection.chord))
                                                                             .map(|selection| selection.chord - group.start);
-                                                                        if let Some(clicked) = triplet_group_buttons(ui, &measure.chords[group.clone()], selected, &chart_options) {
+                                                                        let (clicked, target) = triplet_group_buttons(ui, &measure.chords[group.clone()], selected, &chart_options, scroll_to_selection);
+                                                                        if target.is_some() {
+                                                                            scroll_target = target;
+                                                                        }
+                                                                        if let Some(clicked) = clicked {
                                                                             self.selection = Some(Selection { section: section_index, measure: measure_index, chord: group.start + clicked });
                                                                             self.measure_selection = Some((section_index, measure_index));
                                                                         }
@@ -964,15 +978,18 @@ impl GigCraftApp {
                                                                         measure: measure_index,
                                                                         chord: chord_index,
                                                                     };
-                                                                    if chord_button(
+                                                                    let response = chord_button(
                                                                         ui,
                                                                         chord,
                                                                         self.selection
                                                                             == Some(selection),
                                                                         &chart_options,
-                                                                    )
-                                                                    .clicked()
-                                                                    {
+                                                                    );
+                                                                    if scroll_to_selection && self.selection == Some(selection) {
+                                                                        scroll_target = Some(response.rect);
+                                                                        response.scroll_to_me(None);
+                                                                    }
+                                                                    if response.clicked() {
                                                                         self.selection =
                                                                             Some(selection);
                                                                         self.measure_selection =
@@ -1060,6 +1077,9 @@ impl GigCraftApp {
                                     }
                                 }
                             });
+                        if let Some(rect) = scroll_target {
+                            ui.scroll_to_rect(rect, None);
+                        }
                     });
             });
     }
@@ -1378,6 +1398,68 @@ impl GigCraftApp {
         };
     }
 
+    fn arrow_chord_shortcut(&mut self, selection: Selection, right: bool, insert: bool) {
+        let Some(measure) = self
+            .chart
+            .sections
+            .get_mut(selection.section)
+            .and_then(|section| section.measures.get_mut(selection.measure))
+        else {
+            self.selection = None;
+            return;
+        };
+        let Some(event) = measure.chords.get(selection.chord) else {
+            self.selection = None;
+            return;
+        };
+
+        if insert {
+            let chord = ChordEvent {
+                chord: event.chord.clone(),
+                duration: event.duration,
+                marking: event.marking,
+                callout: None,
+            };
+            let index = selection.chord + usize::from(right);
+            measure.chords.insert(index, chord);
+            self.selection = Some(Selection {
+                chord: index,
+                ..selection
+            });
+        } else {
+            let chords = self
+                .chart
+                .sections
+                .iter()
+                .enumerate()
+                .flat_map(|(section, value)| {
+                    value
+                        .measures
+                        .iter()
+                        .enumerate()
+                        .flat_map(move |(measure, value)| {
+                            (0..value.chords.len()).map(move |chord| Selection {
+                                section,
+                                measure,
+                                chord,
+                            })
+                        })
+                });
+            let next = if right {
+                chords.skip_while(|item| *item != selection).nth(1)
+            } else {
+                chords.take_while(|item| *item != selection).last()
+            };
+            if let Some(next) = next {
+                self.selection = Some(next);
+            }
+        }
+        if let Some(selected) = self.selection {
+            self.measure_selection = Some((selected.section, selected.measure));
+            self.scroll_to_selection = true;
+        }
+    }
+
     fn handle_chord_shortcuts(&mut self, context: &egui::Context) {
         if self.selection.is_none()
             || self.pending.is_some()
@@ -1403,6 +1485,8 @@ impl GigCraftApp {
                         && matches!(
                             key,
                             egui::Key::Delete
+                                | egui::Key::ArrowLeft
+                                | egui::Key::ArrowRight
                                 | egui::Key::Num1
                                 | egui::Key::Num2
                                 | egui::Key::Num3
@@ -1416,7 +1500,11 @@ impl GigCraftApp {
                                 | egui::Key::S
                                 | egui::Key::P
                         ))
-                        || (*modifiers == egui::Modifiers::SHIFT && *key == egui::Key::M))
+                        || (*modifiers == egui::Modifiers::SHIFT
+                            && matches!(
+                                key,
+                                egui::Key::M | egui::Key::ArrowLeft | egui::Key::ArrowRight
+                            )))
                 {
                     keys.push((*key, *modifiers));
                     return false;
@@ -1434,6 +1522,15 @@ impl GigCraftApp {
             let Some(selection) = self.selection else {
                 break;
             };
+            if matches!(key, egui::Key::ArrowLeft | egui::Key::ArrowRight) {
+                self.arrow_chord_shortcut(
+                    selection,
+                    key == egui::Key::ArrowRight,
+                    modifiers == egui::Modifiers::SHIFT,
+                );
+                context.request_repaint();
+                continue;
+            }
             let Some(event) = self
                 .chart
                 .sections
@@ -1946,7 +2043,7 @@ fn chord_quality_shortcut(
         ]),
         (egui::Key::A, egui::Modifiers::NONE) => Some(&[Add2, Add4, Add6, Add9]),
         (egui::Key::S, egui::Modifiers::NONE) => Some(&[Sus2, Sus4, Dominant7Sus4]),
-        
+
         _ => None,
     }
 }
@@ -2079,6 +2176,7 @@ mod tests {
             saved_chart: chart.clone(),
             chart,
             selection: None,
+            scroll_to_selection: false,
             measure_selection: None,
             pending: None,
             confirm_open: false,
@@ -2264,6 +2362,256 @@ mod tests {
     }
 
     #[test]
+    fn arrow_shortcuts_navigate_chords_across_empty_measures_and_sections() {
+        let context = egui::Context::default();
+        theme::apply(&context);
+        let mut app = app();
+        let section = &mut app.chart.sections[0];
+        let chord = section.measures[0].chords[0].clone();
+        section.measures[0].chords.push(chord);
+        section.measures[1].chords.clear();
+        let mut next_section = section.clone();
+        next_section.measures = vec![Measure::default(), section.measures[0].clone()];
+        app.chart.sections.push(next_section);
+        let positions = [
+            Selection {
+                section: 0,
+                measure: 0,
+                chord: 0,
+            },
+            Selection {
+                section: 0,
+                measure: 0,
+                chord: 1,
+            },
+            Selection {
+                section: 0,
+                measure: 2,
+                chord: 0,
+            },
+            Selection {
+                section: 0,
+                measure: 3,
+                chord: 0,
+            },
+            Selection {
+                section: 1,
+                measure: 1,
+                chord: 0,
+            },
+            Selection {
+                section: 1,
+                measure: 1,
+                chord: 1,
+            },
+        ];
+        let original = app.chart.clone();
+        app.selection = Some(positions[0]);
+        tap_shortcut(&mut app, &context, egui::Key::ArrowLeft);
+        assert_eq!(app.selection, Some(positions[0]));
+        for &position in &positions[1..] {
+            tap_shortcut(&mut app, &context, egui::Key::ArrowRight);
+            assert_eq!(app.selection, Some(position));
+            assert_eq!(
+                app.measure_selection,
+                Some((position.section, position.measure))
+            );
+        }
+        tap_shortcut(&mut app, &context, egui::Key::ArrowRight);
+        assert_eq!(app.selection, positions.last().copied());
+        for &position in positions[..positions.len() - 1].iter().rev() {
+            tap_shortcut(&mut app, &context, egui::Key::ArrowLeft);
+            assert_eq!(app.selection, Some(position));
+        }
+        assert_eq!(app.chart, original);
+    }
+
+    #[test]
+    fn shift_arrows_insert_and_select_copies_without_callouts() {
+        let context = egui::Context::default();
+        theme::apply(&context);
+        let mut app = app();
+        let event = &mut app.chart.sections[0].measures[0].chords[0];
+        event.chord = ChordSymbol::Degree {
+            root: ScaleDegree::new(Degree::Three, Accidental::Flat),
+            quality: ChordQuality::Minor7,
+            bass: Some(ScaleDegree::new(Degree::Five, Accidental::Sharp)),
+        };
+        event.duration = BeatDuration::new(2, 3).unwrap();
+        event.marking = ChordMarking::Push;
+        event.callout = Some(Callout::default());
+        let original = event.clone();
+        let mut copy = original.clone();
+        copy.callout = None;
+        app.selection = Some(Selection {
+            section: 0,
+            measure: 0,
+            chord: 0,
+        });
+
+        tap_shortcut_with_modifiers(
+            &mut app,
+            &context,
+            egui::Key::ArrowLeft,
+            egui::Modifiers::SHIFT,
+        );
+        assert_eq!(
+            app.chart.sections[0].measures[0].chords,
+            vec![copy.clone(), original.clone()]
+        );
+        assert_eq!(app.selection.unwrap().chord, 0);
+        assert_eq!(app.measure_selection, Some((0, 0)));
+        tap_shortcut(&mut app, &context, egui::Key::ArrowRight);
+        tap_shortcut_with_modifiers(
+            &mut app,
+            &context,
+            egui::Key::ArrowRight,
+            egui::Modifiers::SHIFT,
+        );
+        assert_eq!(
+            app.chart.sections[0].measures[0].chords,
+            vec![copy.clone(), original, copy]
+        );
+        assert_eq!(app.selection.unwrap().chord, 2);
+        assert!(app.is_dirty());
+        app.chart.sections[0].measures[0].chords[2].chord = ChordSymbol::NoChord;
+        tap_shortcut_with_modifiers(
+            &mut app,
+            &context,
+            egui::Key::ArrowRight,
+            egui::Modifiers::SHIFT,
+        );
+        assert_eq!(
+            app.chart.sections[0].measures[0].chords[3].chord,
+            ChordSymbol::NoChord
+        );
+    }
+
+    #[test]
+    fn arrow_shortcuts_respect_focus_modifiers_and_repeat() {
+        let context = egui::Context::default();
+        theme::apply(&context);
+        let mut app = app();
+        let selected = Selection {
+            section: 0,
+            measure: 0,
+            chord: 0,
+        };
+        app.selection = Some(selected);
+        let original = app.chart.clone();
+        let mut output = context.run_ui(Default::default(), |ui| {
+            ui.text_edit_singleline(&mut app.chart.metadata.title)
+                .request_focus();
+        });
+        output.textures_delta.clear();
+        let mut output = context.run_ui(
+            egui::RawInput {
+                events: vec![
+                    key_event(egui::Key::ArrowRight, true, false, egui::Modifiers::NONE),
+                    key_event(egui::Key::ArrowRight, true, false, egui::Modifiers::SHIFT),
+                ],
+                ..Default::default()
+            },
+            |ui| {
+                ui.text_edit_singleline(&mut app.chart.metadata.title);
+                app.handle_chord_shortcuts(ui.ctx());
+            },
+        );
+        output.textures_delta.clear();
+        assert_eq!(app.selection, Some(selected));
+        assert_eq!(app.chart, original);
+        context.memory_mut(|memory| memory.surrender_focus(memory.focused().unwrap()));
+        for (modifiers, repeat) in [
+            (egui::Modifiers::CTRL, false),
+            (egui::Modifiers::CTRL | egui::Modifiers::SHIFT, false),
+            (egui::Modifiers::SHIFT, true),
+        ] {
+            run_shortcut(
+                &mut app,
+                &context,
+                vec![key_event(egui::Key::ArrowRight, true, repeat, modifiers)],
+            );
+            assert_eq!(app.selection, Some(selected));
+            assert_eq!(app.chart, original);
+        }
+        app.preview_open = true;
+        tap_shortcut_with_modifiers(
+            &mut app,
+            &context,
+            egui::Key::ArrowRight,
+            egui::Modifiers::SHIFT,
+        );
+        assert_eq!(app.selection, Some(selected));
+        assert_eq!(app.chart, original);
+    }
+
+    #[test]
+    fn arrow_navigation_scrolls_to_an_offscreen_triplet_chord() {
+        let context = egui::Context::default();
+        theme::apply(&context);
+        let mut app = app();
+        for _ in 0..10 {
+            app.chart.add_measure(0);
+        }
+        let measure_index = app.chart.sections[0].measures.len() - 1;
+        let measure = &mut app.chart.sections[0].measures[measure_index];
+        let mut triplet = measure.chords[0].clone();
+        triplet.duration = BeatDuration::new(1, 3).unwrap();
+        measure.chords = vec![triplet.clone(), triplet.clone(), triplet];
+        if let ChordSymbol::Degree { root, .. } = &mut measure.chords[2].chord {
+            root.degree = Degree::Seven;
+        }
+        app.selection = Some(Selection {
+            section: 0,
+            measure: measure_index,
+            chord: 1,
+        });
+        let mut time = 0.0;
+        let mut render = |events| {
+            time += 1.0;
+            let mut output = context.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        Pos2::ZERO,
+                        Vec2::new(250.0, 400.0),
+                    )),
+                    events,
+                    time: Some(time),
+                    ..Default::default()
+                },
+                |ui| {
+                    app.show_chart(ui);
+                    app.handle_chord_shortcuts(ui.ctx());
+                },
+            );
+            output.textures_delta.clear();
+            output
+        };
+        render(Vec::new());
+        render(vec![key_event(
+            egui::Key::ArrowRight,
+            true,
+            false,
+            egui::Modifiers::NONE,
+        )]);
+        for _ in 0..5 {
+            render(Vec::new());
+        }
+        let output = render(Vec::new());
+        let target = output.shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.job.text == "7" => Some((
+                text.pos + text.galley.mesh_bounds.center().to_vec2(),
+                shape.clip_rect,
+            )),
+            _ => None,
+        });
+        assert!(
+            target.is_some_and(|(point, clip)| clip.contains(point)),
+            "{target:?}"
+        );
+    }
+
+    #[test]
     fn delete_shortcut_matches_button_selection_and_does_not_repeat() {
         let context = egui::Context::default();
         theme::apply(&context);
@@ -2385,7 +2733,7 @@ mod tests {
     }
 
     #[test]
-    fn clicking_a_chord_enables_number_shortcuts() {
+    fn clicking_a_chord_enables_number_and_arrow_shortcuts() {
         let context = egui::Context::default();
         theme::apply(&context);
         let mut app = app();
@@ -2445,6 +2793,23 @@ mod tests {
                 ..
             }
         ));
+        tap_shortcut(&mut app, &context, egui::Key::ArrowRight);
+        assert_eq!(
+            app.selection,
+            Some(Selection {
+                section: 0,
+                measure: 1,
+                chord: 0,
+            })
+        );
+        tap_shortcut_with_modifiers(
+            &mut app,
+            &context,
+            egui::Key::ArrowRight,
+            egui::Modifiers::SHIFT,
+        );
+        assert_eq!(app.selection.unwrap().chord, 1);
+        assert_eq!(app.chart.sections[0].measures[1].chords.len(), 2);
     }
 
     #[test]
@@ -3189,7 +3554,10 @@ mod tests {
                     events,
                     ..Default::default()
                 },
-                |ui| clicked = triplet_group_buttons(ui, &chords, None, &ChartOptions::default()),
+                |ui| {
+                    clicked =
+                        triplet_group_buttons(ui, &chords, None, &ChartOptions::default(), false).0
+                },
             );
             output.textures_delta.clear();
             (output, clicked)
