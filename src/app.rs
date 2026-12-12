@@ -1414,6 +1414,7 @@ impl GigCraftApp {
                                 | egui::Key::D
                                 | egui::Key::A
                                 | egui::Key::S
+                                | egui::Key::P
                         ))
                         || (*modifiers == egui::Modifiers::SHIFT && *key == egui::Key::M))
                 {
