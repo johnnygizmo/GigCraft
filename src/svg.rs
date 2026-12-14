@@ -18,6 +18,19 @@ const LEFT: f32 = 50.0;
 const CONTENT_WIDTH: f32 = 900.0;
 const RHYTHM_NOTE_SIZE: f32 = 14.0;
 
+pub(crate) fn parse(svg: &str) -> Result<resvg::usvg::Tree, String> {
+    let fonts = eframe::egui::FontDefinitions::default();
+    let font = fonts
+        .font_data
+        .get("Ubuntu-Light")
+        .ok_or("Built-in score font is unavailable")?;
+    let mut options = resvg::usvg::Options::default();
+    options.fontdb_mut().load_font_data(font.font.to_vec());
+    options.fontdb_mut().set_sans_serif_family("Ubuntu");
+    resvg::usvg::Tree::from_data(svg.as_bytes(), &options)
+        .map_err(|error| format!("Could not parse rendered SVG: {error}"))
+}
+
 struct RhythmNote {
     glyph: ttf_parser::GlyphId,
     bounds: ttf_parser::Rect,
@@ -699,7 +712,11 @@ fn measure_width(
         + if measure.open_repeat { 16.0 } else { 0.0 }
         + if measure.close_repeat { 16.0 } else { 0.0 }
         + if measure.coda { 20.0 } else { 0.0 })
-    .max(54.0);
+    .max(if measure.chords.is_empty() {
+        22.0
+    } else {
+        12.0
+    });
     let ending_label_width = measure
         .ending_start
         .iter()
@@ -758,7 +775,7 @@ fn section_columns(
     for count in [8, 4] {
         let mut columns = vec![
             Column {
-                content_width: 54.0,
+                content_width: 0.0,
                 left_pad: 0.0,
                 right_pad: 0.0
             };
@@ -1285,6 +1302,10 @@ fn render_layout(chart: &ChartDocument, scale: f32) -> Result<Vec<String>, Strin
                 &chart.options,
                 &chart.metadata.preferred_key,
             )?;
+            if start > 0 {
+                y += f32::from(chart.options.row_gap)
+                    + lanes.top().max(if ending_open { 76.0 } else { 0.0 });
+            }
             y += lanes.above();
             if y + lanes.bottom() > bottom {
                 if start == 0 {
@@ -1359,11 +1380,7 @@ fn render_layout(chart: &ChartDocument, scale: f32) -> Result<Vec<String>, Strin
                     x += f32::from(chart.options.measure_gutter);
                 }
             }
-            if start + count == section.measures.len() {
-                y += lanes.bottom();
-            } else {
-                y += 115.0 + lanes.below() + lanes.bottom_extra;
-            }
+            y += lanes.bottom();
         }
         if first.is_none() {
             y += 6.0;
@@ -2605,6 +2622,114 @@ mod tests {
     }
 
     #[test]
+    fn simple_measures_pack_tightly_without_overlapping() {
+        let fonts = eframe::egui::FontDefinitions::default();
+        let font = ttf_parser::Face::parse(&fonts.font_data["Ubuntu-Light"].font, 0).unwrap();
+        let music = ttf_parser::Face::parse(include_bytes!(env!("LELAND_FONT_PATH")), 0).unwrap();
+        let mut chart = ChartDocument::default();
+        chart.sections[0].measures.truncate(2);
+        chart.options.measure_gutter = 0;
+        let svg = render(&chart).unwrap();
+        let origins: Vec<_> = svg
+            .lines()
+            .filter(|line| line.contains("class=\"chord\""))
+            .map(chord_origin)
+            .collect();
+        let outline = chord_outline(
+            &font,
+            &music,
+            &chart.sections[0].measures[0].chords[0].chord,
+            &chart.options,
+            &chart.metadata.preferred_key,
+        )
+        .unwrap();
+        let gap = origins[1].0 + outline.left - origins[0].0 - outline.right;
+        assert!((11.99..=15.0).contains(&gap), "gap {gap}");
+
+        chart.options.measure_gutter = 10;
+        let svg = render(&chart).unwrap();
+        let origins: Vec<_> = svg
+            .lines()
+            .filter(|line| line.contains("class=\"chord\""))
+            .map(chord_origin)
+            .collect();
+        let larger_gap = origins[1].0 + outline.left - origins[0].0 - outline.right;
+        assert!((larger_gap - gap - 10.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn row_gap_is_adjustable_and_preserves_callout_clearance() {
+        let mut chart = ChartDocument::default();
+        let measure = chart.sections[0].measures[0].clone();
+        chart.sections[0].measures = vec![measure; 16];
+        chart.options.row_gap = 0;
+        let baselines = |svg: &str| {
+            svg.lines()
+                .filter(|line| line.contains("class=\"chord\""))
+                .map(|line| chord_origin(line).1)
+                .collect::<Vec<_>>()
+        };
+        let compact = baselines(&render(&chart).unwrap());
+        assert_eq!(compact[8] - compact[0], 46.0);
+        chart.options.row_gap = 30;
+        let spaced = baselines(&render(&chart).unwrap());
+        assert_eq!(spaced[8] - spaced[0], 76.0);
+
+        chart.options.row_gap = 0;
+        chart.sections[0].measures[0].callout = Some(Callout {
+            text: "Below".into(),
+            placement: CalloutPlacement::Below,
+            boxed: true,
+        });
+        chart.sections[0].measures[8].callout = Some(Callout {
+            text: "Above".into(),
+            placement: CalloutPlacement::Above,
+            boxed: true,
+        });
+        let svg = render(&chart).unwrap();
+        let boxes: Vec<_> = svg
+            .lines()
+            .filter(|line| line.starts_with("<rect x="))
+            .collect();
+        assert_eq!(boxes.len(), 2);
+        assert!(
+            attribute(boxes[0], "y") + attribute(boxes[0], "height") < attribute(boxes[1], "y")
+        );
+    }
+
+    #[test]
+    fn zero_row_gap_clears_continuing_endings_and_triplets() {
+        let mut chart = ChartDocument::default();
+        let measure = chart.sections[0].measures[0].clone();
+        chart.sections[0].measures = vec![measure; 2];
+        chart.sections[0].measures[0].ending_start = vec![1];
+        chart.sections[0].measures[1].ending_end = true;
+        chart.sections[0].measures[1].line_break_before = true;
+        chart.sections[0].measures[1].chords = vec![
+            chord(
+                Degree::One,
+                ChordQuality::Major,
+                BeatDuration::new(2, 3).unwrap()
+            );
+            3
+        ];
+        chart.options.row_gap = 0;
+        let svg = render(&chart).unwrap();
+        let first_baseline = svg
+            .lines()
+            .find(|line| line.contains("class=\"chord\""))
+            .map(chord_origin)
+            .unwrap()
+            .1;
+        let second_bracket = svg
+            .lines()
+            .filter(|line| line.contains("class=\"ending-bracket\""))
+            .nth(1)
+            .unwrap();
+        assert!(attribute(second_bracket, "y1") >= first_baseline + 23.0);
+    }
+
+    #[test]
     fn zero_chord_gutter_reserves_space_for_holds_and_callouts() {
         let fonts = eframe::egui::FontDefinitions::default();
         let font = ttf_parser::Face::parse(&fonts.font_data["Ubuntu-Light"].font, 0).unwrap();
@@ -2696,7 +2821,10 @@ mod tests {
             .map(chord_origin)
             .collect();
         assert_eq!(positions[0].0, positions[2].0);
-        assert_eq!(positions[2].1 - positions[0].1, 115.0);
+        assert_eq!(
+            positions[2].1 - positions[0].1,
+            46.0 + f32::from(chart.options.row_gap)
+        );
         assert!(positions[6].0 - positions[5].0 > positions[5].0 - positions[4].0 + 30.0);
     }
 
@@ -2748,6 +2876,7 @@ mod tests {
     #[test]
     fn manual_scale_changes_page_transform_and_wrapping() {
         let mut chart = ChartDocument::default();
+        chart.options.measure_gutter = 50;
         let measure = chart.sections[0].measures[0].clone();
         chart.sections[0].measures = vec![measure; 8];
         let normal = render(&chart).unwrap();
@@ -2775,7 +2904,10 @@ mod tests {
                 .count(),
             4
         );
-        assert_eq!(enlarged_baselines[4] - enlarged_baselines[0], 115.0);
+        assert_eq!(
+            enlarged_baselines[4] - enlarged_baselines[0],
+            46.0 + f32::from(chart.options.row_gap)
+        );
     }
 
     #[test]
@@ -2833,7 +2965,7 @@ mod tests {
     fn callouts_wrap_and_paginate_without_splitting_rows() {
         let mut chart = ChartDocument::default();
         let measure = chart.sections[0].measures[0].clone();
-        chart.sections[0].measures = vec![measure; 100];
+        chart.sections[0].measures = vec![measure; 160];
         chart.options.allow_multiple_pages = true;
         chart.sections[0].measures[0].chords[0].callout = Some(Callout {
             text: "1234567890123456789012345".to_owned(),
@@ -2852,7 +2984,7 @@ mod tests {
                 .iter()
                 .map(|page| page.matches("class=\"measure\"").count())
                 .sum::<usize>(),
-            100
+            160
         );
         let all = pages.join("");
         for line in [

@@ -46,7 +46,7 @@ Continuation checklist distilled from [DEVELOPMENT_PLAN.md](./DEVELOPMENT_PLAN.m
 - [x] Allow selected measures to be removed and warn when ending markers need repair.
 - [x] Provide chord editing and selection feedback.
 - [ ] Add undo/redo.
-- [ ] Implement number-to-chord-name display for a selected key without changing saved Nashville-number data.
+- [x] Implement number-to-chord-name display for a selected key without changing saved Nashville-number data.
 - [ ] Make context-sensitive shortcuts discoverable and ensure mouse entry remains available for every chord and notation mark.
 - [ ] Meet the milestone exit criteria: create, edit, save, reopen, and perform a representative chart with mouse and keyboard.
 
@@ -63,8 +63,9 @@ Continuation checklist distilled from [DEVELOPMENT_PLAN.md](./DEVELOPMENT_PLAN.m
 ## 5. Export, polish, and release
 
 - [x] Export SVG, including multi-page output.
-- [ ] Export PDF and PNG.
-- [x] Keep preview and SVG export on the shared chart layout, with page sizing and margins.
+- [x] Export PDF, including multi-page output.
+- [ ] Export PNG.
+- [x] Keep preview and SVG/PDF export on the shared chart layout, with page sizing and margins.
 - [x] Show import/export errors and protect unsaved edits from replacement/desktop-window closure.
 - [ ] Complete keyboard-accessibility checks.
 - [ ] Build native release packages and a deployable WASM web build; document known platform differences.
@@ -84,7 +85,8 @@ Continuation checklist distilled from [DEVELOPMENT_PLAN.md](./DEVELOPMENT_PLAN.m
 - [ ] Native and web builds verified.
 - [ ] Browser autosave alongside file download/upload.
 - [x] SVG export.
-- [ ] PDF and PNG export.
+- [x] PDF export.
+- [ ] PNG export.
 
 ## Suggested next slice
 

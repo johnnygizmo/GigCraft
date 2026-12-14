@@ -18,7 +18,7 @@ use crate::{
         LARGE_QUALITY_SIZE, MINOR_SIGN_THICKNESS, MUSIC_QUALITY_HEIGHT, chord_parts,
         duration_notation, marking_glyph, matching_preset, preset_duration, triplet_groups,
     },
-    svg, theme,
+    pdf, svg, theme,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -655,7 +655,22 @@ fn duration_preset_button(
 enum PendingFile {
     Open(FileOperation),
     Save(FileOperation, ChartDocument),
-    Export(FileOperation),
+    Export(FileOperation, ExportFormat),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ExportFormat {
+    Svg,
+    Pdf,
+}
+
+impl ExportFormat {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Svg => "SVG",
+            Self::Pdf => "PDF",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -749,7 +764,7 @@ impl GigCraftApp {
         }
     }
 
-    fn start_export(&mut self, context: &egui::Context) {
+    fn start_export(&mut self, context: &egui::Context, format: ExportFormat) {
         let issues = self.chart.validate();
         if !issues.is_empty() {
             let messages = issues
@@ -763,14 +778,17 @@ impl GigCraftApp {
             ));
             return;
         }
-        match svg::render_pages(&self.chart) {
-            Ok(contents) => {
-                self.pending = Some(PendingFile::Export(file_io::export_svg(
-                    context.clone(),
-                    contents,
-                )));
+        let operation = svg::render_pages(&self.chart).and_then(|pages| match format {
+            ExportFormat::Svg => Ok(file_io::export_svg(context.clone(), pages)),
+            ExportFormat::Pdf => {
+                pdf::render_pages(&pages).map(|bytes| file_io::export_pdf(context.clone(), bytes))
             }
-            Err(error) => self.status = Some((true, format!("Could not render SVG: {error}"))),
+        });
+        match operation {
+            Ok(operation) => self.pending = Some(PendingFile::Export(operation, format)),
+            Err(error) => {
+                self.status = Some((true, format!("Could not render {}: {error}", format.label())))
+            }
         }
     }
 
@@ -833,18 +851,19 @@ impl GigCraftApp {
                 Ok(Err(error)) => self.status = Some((true, error)),
                 Err(promise) => self.pending = Some(PendingFile::Save(promise, snapshot)),
             },
-            PendingFile::Export(promise) => match promise.try_take() {
+            PendingFile::Export(promise, format) => match promise.try_take() {
                 Ok(Ok(FileResult::Saved)) => {
                     #[cfg(not(target_arch = "wasm32"))]
-                    let message = "SVG exported.";
+                    let message = format!("{} exported.", format.label());
                     #[cfg(target_arch = "wasm32")]
-                    let message = "SVG download requested. Verify it completed.";
-                    self.status = Some((false, message.to_owned()));
+                    let message =
+                        format!("{} download requested. Verify it completed.", format.label());
+                    self.status = Some((false, message));
                 }
                 Ok(Ok(FileResult::Cancelled)) => {}
                 Ok(Ok(FileResult::Opened(_))) => unreachable!("export operation cannot open"),
                 Ok(Err(error)) => self.status = Some((true, error)),
-                Err(promise) => self.pending = Some(PendingFile::Export(promise)),
+                Err(promise) => self.pending = Some(PendingFile::Export(promise, format)),
             },
         }
     }
@@ -881,9 +900,14 @@ impl GigCraftApp {
                     if ui.button("Save as...").clicked() {
                         self.start_save(ui.ctx());
                     }
-                    if ui.button("Export SVG...").clicked() {
-                        self.start_export(ui.ctx());
-                    }
+                    ui.menu_button("Export...", |ui| {
+                        for format in [ExportFormat::Svg, ExportFormat::Pdf] {
+                            if ui.button(format!("{}...", format.label())).clicked() {
+                                ui.close();
+                                self.start_export(ui.ctx(), format);
+                            }
+                        }
+                    });
                     if ui.button("Preview").clicked() {
                         self.preview_open = !self.preview_open;
                     }
@@ -2412,6 +2436,7 @@ fn show_chart_options(ui: &mut egui::Ui, options: &mut ChartOptions, tab: &mut O
                     ("Chords", &mut options.chord_gutter),
                     ("Measures", &mut options.measure_gutter),
                     ("Groups of four", &mut options.group_gutter),
+                    ("Between rows", &mut options.row_gap),
                     ("Before heading", &mut options.heading_margin_before),
                     ("After heading", &mut options.heading_margin_after),
                     ("Left column gap", &mut options.heading_column_gap),
@@ -2427,16 +2452,7 @@ fn show_chart_options(ui: &mut egui::Ui, options: &mut ChartOptions, tab: &mut O
 }
 
 fn rasterize_preview(svg: &str) -> Result<egui::ColorImage, String> {
-    let fonts = egui::FontDefinitions::default();
-    let font = fonts
-        .font_data
-        .get("Ubuntu-Light")
-        .ok_or("Built-in preview font is unavailable")?;
-    let mut options = resvg::usvg::Options::default();
-    options.fontdb_mut().load_font_data(font.font.to_vec());
-    options.fontdb_mut().set_sans_serif_family("Ubuntu");
-    let tree = resvg::usvg::Tree::from_data(svg.as_bytes(), &options)
-        .map_err(|error| format!("Could not parse preview SVG: {error}"))?;
+    let tree = svg::parse(svg)?;
     let size = tree.size();
     let scale = (1000.0 / size.width()).min(8192.0 / size.height()).min(1.0);
     let width = (size.width() * scale).round().max(1.0) as u32;
@@ -5119,24 +5135,87 @@ mod tests {
     }
 
     #[test]
+    fn export_menu_shows_both_formats_at_minimum_width() {
+        let context = egui::Context::default();
+        theme::apply(&context);
+        let mut app = app();
+        let mut render = |events| {
+            let mut output = context.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        Pos2::ZERO,
+                        Vec2::new(900.0, 600.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| app.show_toolbar(ui),
+            );
+            output.textures_delta.clear();
+            output
+        };
+        let output = render(Vec::new());
+        let position = chart_text_centers(&output, "Export...")[0];
+        render(vec![
+            egui::Event::PointerMoved(position),
+            egui::Event::PointerButton {
+                pos: position,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]);
+        render(vec![egui::Event::PointerButton {
+            pos: position,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        let output = render(Vec::new());
+        for label in ["SVG...", "PDF..."] {
+            let (bounds, clip) = output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.job.text == label => Some((
+                        text.galley.mesh_bounds.translate(text.pos.to_vec2()),
+                        shape.clip_rect,
+                    )),
+                    _ => None,
+                })
+                .expect("export option is visible");
+            assert!(clip.contains_rect(bounds), "{label} is clipped");
+        }
+    }
+
+    #[test]
     fn export_does_not_mark_edits_as_saved() {
         let mut app = app();
         app.chart.metadata.title = "Unsaved edits".into();
-        app.pending = Some(PendingFile::Export(Promise::from_ready(Ok(
-            FileResult::Saved,
-        ))));
-        app.finish_file_operation();
-        assert!(app.is_dirty());
-        assert!(!app.status.unwrap().0);
+        for format in [ExportFormat::Svg, ExportFormat::Pdf] {
+            app.pending = Some(PendingFile::Export(
+                Promise::from_ready(Ok(FileResult::Saved)),
+                format,
+            ));
+            app.finish_file_operation();
+            assert!(app.is_dirty());
+            assert!(
+                app.status
+                    .as_ref()
+                    .is_some_and(|(error, message)| !error && message.contains(format.label()))
+            );
+        }
     }
 
     #[test]
     fn invalid_chart_cannot_start_export() {
         let mut app = app();
         app.chart.metadata.title.clear();
-        app.start_export(&egui::Context::default());
-        assert!(app.pending.is_none());
-        assert!(app.status.unwrap().0);
+        for format in [ExportFormat::Svg, ExportFormat::Pdf] {
+            app.start_export(&egui::Context::default(), format);
+            assert!(app.pending.is_none());
+            assert!(app.status.as_ref().unwrap().0);
+        }
     }
 
     #[test]
@@ -5311,7 +5390,7 @@ mod tests {
         theme::apply(&context);
         let mut app = app();
         app.chart.sections[0].measures[0].chords[0].duration = BeatDuration::new(5, 7).unwrap();
-        app.start_export(&context);
+        app.start_export(&context, ExportFormat::Pdf);
         assert!(app.pending.is_none());
         assert!(app.status.as_ref().is_some_and(|(error, message)| *error
             && message.contains("measure 1, chord 1")

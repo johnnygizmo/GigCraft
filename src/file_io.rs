@@ -28,7 +28,18 @@ pub fn open(context: egui::Context) -> FileOperation {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn save(context: egui::Context, json: String) -> FileOperation {
-    save_text(context, json, "GigCraft chart", "json", "chart.json")
+    save_bytes(
+        context,
+        json.into_bytes(),
+        "GigCraft chart",
+        "json",
+        "chart.json",
+    )
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn export_pdf(context: egui::Context, pdf: Vec<u8>) -> FileOperation {
+    save_bytes(context, pdf, "PDF document", "pdf", "chart.pdf")
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -78,9 +89,9 @@ fn save_svg_pages(path: &std::path::Path, pages: &[String]) -> Result<(), String
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn save_text(
+fn save_bytes(
     context: egui::Context,
-    text: String,
+    bytes: Vec<u8>,
     filter: &'static str,
     extension: &'static str,
     filename: &'static str,
@@ -91,7 +102,7 @@ fn save_text(
             .set_file_name(filename)
             .save_file()
         {
-            Some(path) => std::fs::write(&path, text)
+            Some(path) => std::fs::write(&path, bytes)
                 .map(|()| FileResult::Saved)
                 .map_err(|error| format!("Could not save {}: {error}", path.display())),
             None => Ok(FileResult::Cancelled),
@@ -126,7 +137,8 @@ pub fn open(context: egui::Context) -> FileOperation {
 #[cfg(target_arch = "wasm32")]
 pub fn save(context: egui::Context, json: String) -> FileOperation {
     Promise::spawn_local(async move {
-        let result = download(&json, "application/json", "chart.json").map(|()| FileResult::Saved);
+        let result =
+            download(json.as_bytes(), "application/json", "chart.json").map(|()| FileResult::Saved);
         context.request_repaint();
         result
     })
@@ -137,7 +149,7 @@ pub fn export_svg(context: egui::Context, pages: Vec<String>) -> FileOperation {
     Promise::spawn_local(async move {
         let result = pages.iter().enumerate().try_for_each(|(index, svg)| {
             let filename = if index == 0 { "chart.svg".to_owned() } else { format!("chart-{}.svg", index + 1) };
-            download(svg, "image/svg+xml", &filename)
+            download(svg.as_bytes(), "image/svg+xml", &filename)
                 .map_err(|error| format!("Could not request page {} download: {error}. {index} download(s) were already requested.", index + 1))
         }).map(|()| FileResult::Saved);
         context.request_repaint();
@@ -146,7 +158,16 @@ pub fn export_svg(context: egui::Context, pages: Vec<String>) -> FileOperation {
 }
 
 #[cfg(target_arch = "wasm32")]
-fn download(contents: &str, content_type: &str, filename: &str) -> Result<(), String> {
+pub fn export_pdf(context: egui::Context, pdf: Vec<u8>) -> FileOperation {
+    Promise::spawn_local(async move {
+        let result = download(&pdf, "application/pdf", "chart.pdf").map(|()| FileResult::Saved);
+        context.request_repaint();
+        result
+    })
+}
+
+#[cfg(target_arch = "wasm32")]
+fn download(contents: &[u8], content_type: &str, filename: &str) -> Result<(), String> {
     use wasm_bindgen::{JsCast, closure::Closure};
     use web_sys::{Blob, BlobPropertyBag, HtmlAnchorElement, Url};
 
@@ -156,7 +177,7 @@ fn download(contents: &str, content_type: &str, filename: &str) -> Result<(), St
         .body()
         .ok_or("Browser document body is unavailable")?;
     let parts = js_sys::Array::new();
-    parts.push(&js_sys::Uint8Array::from(contents.as_bytes()));
+    parts.push(&js_sys::Uint8Array::from(contents));
     let options = BlobPropertyBag::new();
     options.set_type(content_type);
     let blob = Blob::new_with_u8_array_sequence_and_options(&parts, &options)

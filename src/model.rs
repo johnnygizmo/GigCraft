@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-pub const CURRENT_SCHEMA_VERSION: u16 = 8;
+pub const CURRENT_SCHEMA_VERSION: u16 = 9;
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -53,7 +53,7 @@ impl ChartDocument {
             key.tonic = key.tonic.relative_major();
             key.mode = KeyMode::Major;
         }
-        if (1..=7).contains(&chart.schema_version) {
+        if (1..=8).contains(&chart.schema_version) {
             chart.schema_version = CURRENT_SCHEMA_VERSION;
         }
         let issues = chart.validate();
@@ -118,6 +118,7 @@ impl ChartDocument {
             ("chord_gutter", self.options.chord_gutter),
             ("measure_gutter", self.options.measure_gutter),
             ("group_gutter", self.options.group_gutter),
+            ("row_gap", self.options.row_gap),
             ("heading_margin_before", self.options.heading_margin_before),
             ("heading_margin_after", self.options.heading_margin_after),
             ("heading_column_gap", self.options.heading_column_gap),
@@ -305,6 +306,7 @@ pub struct ChartOptions {
     pub chord_gutter: u16,
     pub measure_gutter: u16,
     pub group_gutter: u16,
+    pub row_gap: u16,
     pub heading_margin_before: u16,
     pub heading_margin_after: u16,
     pub heading_column_gap: u16,
@@ -329,6 +331,7 @@ impl Default for ChartOptions {
             chord_gutter: 5,
             measure_gutter: 0,
             group_gutter: 36,
+            row_gap: 20,
             heading_margin_before: 0,
             heading_margin_after: 0,
             heading_column_gap: 20,
@@ -1115,6 +1118,27 @@ mod tests {
 
         assert_eq!(restored, chart);
         assert!(json.contains(&format!(r#""schema_version": {CURRENT_SCHEMA_VERSION}"#)));
+    }
+
+    #[test]
+    fn version_eight_defaults_row_gap_and_new_value_round_trips() {
+        let mut old = serde_json::to_value(ChartDocument::default()).unwrap();
+        old["schema_version"] = serde_json::json!(8);
+        old["options"].as_object_mut().unwrap().remove("row_gap");
+        let mut chart = ChartDocument::from_json(&old.to_string()).unwrap();
+        assert_eq!(chart.options.row_gap, ChartOptions::default().row_gap);
+        chart.options.row_gap = 0;
+        assert_eq!(
+            ChartDocument::from_json(&chart.to_json().unwrap()).unwrap(),
+            chart
+        );
+        chart.options.row_gap = 201;
+        assert!(
+            chart
+                .validate()
+                .iter()
+                .any(|issue| issue.path == "options.row_gap")
+        );
     }
 
     #[test]
