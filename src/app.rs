@@ -1,7 +1,5 @@
 use std::{sync::Arc, time::Duration};
 
-use egui_material_icons::icons::*;
-
 use eframe::egui::{
     self, Align, Color32, FontFamily, FontId, Frame, Galley, Layout, Pos2, RichText, Sense, Stroke,
     StrokeKind, Vec2,
@@ -75,9 +73,25 @@ fn chart_drop_target(
 }
 
 fn drag_handle(ui: &mut egui::Ui, item: ChartDrag, description: &str) {
-    let response = ui
-        .add(egui::Button::new(ICON_DRAG_INDICATOR).small().sense(Sense::drag()))
-        .on_hover_text(description);
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(18.0, 22.0), Sense::drag());
+    if response.hovered() || response.dragged() {
+        ui.painter().rect_filled(rect, 4, Color32::from_gray(230));
+    }
+    for x in [-2.5, 2.5] {
+        for y in [-5.0, 0.0, 5.0] {
+            ui.painter()
+                .circle_filled(rect.center() + Vec2::new(x, y), 1.15, theme::PAPER_MUTED);
+        }
+    }
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Other, ui.is_enabled(), description)
+    });
+    let cursor = if response.dragged() {
+        egui::CursorIcon::Grabbing
+    } else {
+        egui::CursorIcon::Grab
+    };
+    let response = response.on_hover_cursor(cursor).on_hover_text(description);
     response.dnd_set_drag_payload(item);
 }
 
@@ -644,12 +658,31 @@ enum PendingFile {
     Export(FileOperation),
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+enum ControlsTab {
+    #[default]
+    Chart,
+    Chord,
+    Measure,
+    Options,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum OptionsTab {
+    #[default]
+    Notation,
+    Page,
+    Spacing,
+}
+
 pub struct GigCraftApp {
     chart: ChartDocument,
     saved_chart: ChartDocument,
     selection: Option<Selection>,
     scroll_to_selection: bool,
     measure_selection: Option<(usize, usize)>,
+    controls_tab: ControlsTab,
+    options_tab: OptionsTab,
     pending: Option<PendingFile>,
     confirm_open: bool,
     confirm_close: bool,
@@ -671,6 +704,8 @@ impl GigCraftApp {
             selection: None,
             scroll_to_selection: false,
             measure_selection: None,
+            controls_tab: ControlsTab::default(),
+            options_tab: OptionsTab::default(),
             pending: None,
             confirm_open: false,
             confirm_close: false,
@@ -948,16 +983,34 @@ impl GigCraftApp {
                                         callout_editor(ui, "Section callout", &mut section.callout);
                                     });
                                     ui.add_space(10.0);
-                                    let columns =
-                                        ((ui.available_width() / 155.0) as usize).clamp(1, 4);
-                                    let measure_width = ((ui.available_width()
-                                        - (columns - 1) as f32 * 10.0)
+                                    let available = ui.available_width();
+                                    let spacing = 6.0;
+                                    let min_card_width = 112.0;
+                                    let eight_width = 8.0 * min_card_width
+                                        + 8.0 * spacing
+                                        + f32::from(chart_options.group_gutter);
+                                    let columns = if available >= eight_width {
+                                        8
+                                    } else {
+                                        (((available + spacing) / (min_card_width + spacing)) as usize)
+                                            .clamp(1, 7)
+                                    };
+                                    let has_group_gutter = columns == 8;
+                                    let grid_columns = columns + usize::from(has_group_gutter);
+                                    let group_gutter = if has_group_gutter {
+                                        f32::from(chart_options.group_gutter)
+                                    } else {
+                                        0.0
+                                    };
+                                    let measure_width = ((available
+                                        - (grid_columns - 1) as f32 * spacing
+                                        - group_gutter)
                                         / columns as f32
-                                        - 22.0)
-                                        .max(80.0);
+                                        - 14.0)
+                                        .max(98.0);
                                     egui::Grid::new(("measure_grid", section_index))
-                                        .num_columns(columns)
-                                        .spacing(Vec2::new(10.0, 10.0))
+                                        .num_columns(grid_columns)
+                                        .spacing(Vec2::new(spacing, 8.0))
                                         .show(ui, |ui| {
                                             let mut ending_open = false;
                                             let mut column_index = 0;
@@ -997,7 +1050,7 @@ impl GigCraftApp {
                                                         Color32::from_rgb(225, 225, 216),
                                                     ))
                                                     .corner_radius(egui::CornerRadius::same(5))
-                                                    .inner_margin(egui::Margin::symmetric(10, 10))
+                                                    .inner_margin(egui::Margin::symmetric(6, 8))
                                                     .show(ui, |ui| {
                                                         ui.vertical(|ui| {
                                                             ui.set_width(measure_width);
@@ -1031,6 +1084,7 @@ impl GigCraftApp {
                                                                     measure_index,
                                                                 ));
                                                                 self.selection = None;
+                                                                self.controls_tab = ControlsTab::Measure;
                                                             }
                                                             if let Some(status_label) = status_label
                                                             {
@@ -1117,6 +1171,7 @@ impl GigCraftApp {
                                                                         if let Some(clicked) = clicked {
                                                                             self.selection = Some(Selection { section: section_index, measure: measure_index, chord: group.start + clicked });
                                                                             self.measure_selection = Some((section_index, measure_index));
+                                                                            self.controls_tab = ControlsTab::Chord;
                                                                         }
                                                                         chord_index = group.end;
                                                                         continue;
@@ -1148,6 +1203,7 @@ impl GigCraftApp {
                                                                                 section_index,
                                                                                 measure_index,
                                                                             ));
+                                                                        self.controls_tab = ControlsTab::Chord;
                                                                     }
                                                                     chord_index += 1;
                                                                 }
@@ -1188,6 +1244,12 @@ impl GigCraftApp {
                                                         }
                                                     });
                                                 column_index += 1;
+                                                if has_group_gutter && column_index == 4 {
+                                                    ui.allocate_exact_size(
+                                                        Vec2::new(group_gutter, 1.0),
+                                                        Sense::hover(),
+                                                    );
+                                                }
                                                 if column_index == columns {
                                                     ui.end_row();
                                                     column_index = 0;
@@ -1221,6 +1283,7 @@ impl GigCraftApp {
                                         });
                                         self.measure_selection =
                                             Some((section_index, measure_index));
+                                        self.controls_tab = ControlsTab::Chord;
                                     }
                                     if section_index + 1 < self.chart.sections.len() {
                                         ui.add_space(20.0);
@@ -1245,34 +1308,59 @@ impl GigCraftApp {
     }
 
     fn show_controls(&mut self, ui: &mut egui::Ui) {
-        egui::ScrollArea::vertical()
-            .id_salt("controls_scroll")
+        Frame::new()
+            .fill(theme::PANEL)
+            .inner_margin(12)
             .show(ui, |ui| {
-                Frame::new()
-                    .fill(theme::PANEL)
-                    .inner_margin(16)
-                    .show(ui, |ui| {
-                        ui.set_min_width(ui.available_width());
-                        ui.label(
-                            RichText::new("CHART SETTINGS")
-                                .small()
-                                .strong()
-                                .color(theme::ACCENT),
-                        );
-                        ui.label("Title");
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.chart.metadata.title)
-                                .desired_width(ui.available_width()),
-                        );
-                        if ui.button("+ Add section").clicked() {
-                            self.chart.add_section();
+                ui.set_min_width(ui.available_width());
+                ui.scope(|ui| {
+                    ui.spacing_mut().item_spacing.x = 3.0;
+                    ui.spacing_mut().button_padding.x = 5.0;
+                    ui.horizontal_wrapped(|ui| {
+                        for (tab, label) in [
+                            (ControlsTab::Chart, "Chart"),
+                            (ControlsTab::Chord, "Chord"),
+                            (ControlsTab::Measure, "Measure"),
+                            (ControlsTab::Options, "Options"),
+                        ] {
+                            ui.selectable_value(
+                                &mut self.controls_tab,
+                                tab,
+                                RichText::new(label).small(),
+                            );
                         }
-                        show_metadata(ui, &mut self.chart.metadata);
-                        show_chart_options(ui, &mut self.chart.options);
-                        ui.separator();
-                        self.show_chord_editor(ui);
-                        ui.add_space(12.0);
-                        self.show_measure_editor(ui);
+                    });
+                });
+                ui.add_space(4.0);
+                ui.separator();
+                ui.add_space(8.0);
+                egui::ScrollArea::vertical()
+                    .id_salt(("controls_scroll", self.controls_tab))
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| match self.controls_tab {
+                        ControlsTab::Chart => {
+                            ui.label(
+                                RichText::new("CHART SETTINGS")
+                                    .small()
+                                    .strong()
+                                    .color(theme::ACCENT),
+                            );
+                            ui.label("Title");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.chart.metadata.title)
+                                    .desired_width(ui.available_width()),
+                            );
+                            show_metadata(ui, &mut self.chart.metadata);
+                            ui.add_space(8.0);
+                            if ui.button("+ Add section").clicked() {
+                                self.chart.add_section();
+                            }
+                        }
+                        ControlsTab::Chord => self.show_chord_editor(ui),
+                        ControlsTab::Measure => self.show_measure_editor(ui),
+                        ControlsTab::Options => {
+                            show_chart_options(ui, &mut self.chart.options, &mut self.options_tab);
+                        }
                     });
             });
     }
@@ -1320,25 +1408,26 @@ impl GigCraftApp {
             .color(theme::INK),
         );
         ui.add_space(6.0);
-        ui.horizontal_wrapped(|ui| {
-            let mut no_chord = matches!(event.chord, ChordSymbol::NoChord);
-            if ui.checkbox(&mut no_chord, "No chord").changed() {
-                event.chord = if no_chord {
-                    ChordSymbol::NoChord
-                } else {
-                    ChordSymbol::Degree {
-                        root: ScaleDegree::new(Degree::One, Accidental::Natural),
-                        quality: ChordQuality::Major,
-                        bass: None,
-                    }
-                };
-            }
-            if let ChordSymbol::Degree {
-                root,
-                quality,
-                bass,
-            } = &mut event.chord
-            {
+        let mut no_chord = matches!(event.chord, ChordSymbol::NoChord);
+        if ui.checkbox(&mut no_chord, "No chord").changed() {
+            event.chord = if no_chord {
+                ChordSymbol::NoChord
+            } else {
+                ChordSymbol::Degree {
+                    root: ScaleDegree::new(Degree::One, Accidental::Natural),
+                    quality: ChordQuality::Major,
+                    bass: None,
+                }
+            };
+        }
+        if let ChordSymbol::Degree {
+            root,
+            quality,
+            bass,
+        } = &mut event.chord
+        {
+            ui.label("Root and quality");
+            ui.horizontal_wrapped(|ui| {
                 degree_editor(ui, "root", root);
                 egui::ComboBox::from_id_salt("quality")
                     .selected_text(chord_quality_label(*quality))
@@ -1377,17 +1466,17 @@ impl GigCraftApp {
                             ui.selectable_value(quality, item, chord_quality_label(item));
                         }
                     });
-                let mut has_bass = bass.is_some();
-                if ui.checkbox(&mut has_bass, "Slash bass").changed() {
-                    *bass = has_bass.then_some(ScaleDegree::new(Degree::One, Accidental::Natural));
-                }
-                if let Some(bass) = bass {
-                    degree_editor(ui, "bass", bass);
-                }
+            });
+            let mut has_bass = bass.is_some();
+            if ui.checkbox(&mut has_bass, "Slash bass").changed() {
+                *bass = has_bass.then_some(ScaleDegree::new(Degree::One, Accidental::Natural));
             }
-        });
+            if let Some(bass) = bass {
+                ui.horizontal_wrapped(|ui| degree_editor(ui, "bass", bass));
+            }
+        }
+        ui.label("Chord marking:");
         ui.horizontal_wrapped(|ui| {
-            ui.label("Chord marking:");
             for marking in [
                 ChordMarking::None,
                 ChordMarking::Choke,
@@ -1398,14 +1487,14 @@ impl GigCraftApp {
             }
         });
         callout_editor(ui, "Chord callout", &mut event.callout);
+        ui.label("Duration (quarter-note beats):");
         ui.horizontal_wrapped(|ui| {
-            ui.label("Duration (quarter-note beats):");
             ui.add(egui::DragValue::new(&mut event.duration.numerator).range(1..=64));
             ui.label("/");
             ui.add(egui::DragValue::new(&mut event.duration.denominator).range(1..=64));
         });
+        ui.label("Note value:");
         ui.horizontal_wrapped(|ui| {
-            ui.label("Note value:");
             ui.spacing_mut().item_spacing.x = 2.0;
             let current = matching_preset(event.duration);
             for preset in &DURATION_PRESETS {
@@ -1417,8 +1506,8 @@ impl GigCraftApp {
                 }
             }
         });
+        ui.label("Note modifier:");
         ui.horizontal_wrapped(|ui| {
-            ui.label("Note modifier:");
             if let Some((preset, current)) = matching_preset(event.duration) {
                 for (modifier, label) in [
                     (DurationModifier::Plain, "Normal"),
@@ -1487,38 +1576,40 @@ impl GigCraftApp {
                 .strong()
                 .color(theme::ACCENT),
         );
-        ui.horizontal_wrapped(|ui| {
-            ui.checkbox(&mut measure.open_repeat, "Open repeat");
-            ui.checkbox(&mut measure.close_repeat, "Close repeat");
-            if measure.close_repeat {
+        ui.checkbox(&mut measure.open_repeat, "Open repeat");
+        ui.checkbox(&mut measure.close_repeat, "Close repeat");
+        if measure.close_repeat {
+            ui.horizontal_wrapped(|ui| {
                 ui.label("Additional repeats");
                 ui.add(egui::DragValue::new(&mut measure.repeat_count).range(1..=u16::MAX));
-            }
-
-            ui.checkbox(&mut measure.coda, "Coda at start");
-            ui.checkbox(&mut measure.ending_end, "Ending ends here");
-            ui.checkbox(&mut measure.line_break_before, "New line before measure");
-        });
-        ui.horizontal_wrapped(|ui| {
-            let mut start = !measure.ending_start.is_empty();
-            if ui.checkbox(&mut start, "Ending starts here").changed() {
-                measure.ending_start = if start { vec![1] } else { Vec::new() };
-            }
-            let mut remove = None;
-            let removable = measure.ending_start.len() > 1;
-            for (index, number) in measure.ending_start.iter_mut().enumerate() {
-                ui.add(egui::DragValue::new(number).range(1..=u16::MAX));
-                if removable && ui.small_button("−").clicked() {
-                    remove = Some(index);
+            });
+        }
+        ui.checkbox(&mut measure.coda, "Coda at start");
+        ui.checkbox(&mut measure.line_break_before, "New line before measure");
+        ui.add_space(8.0);
+        let mut start = !measure.ending_start.is_empty();
+        if ui.checkbox(&mut start, "Ending starts here").changed() {
+            measure.ending_start = if start { vec![1] } else { Vec::new() };
+        }
+        if start {
+            ui.horizontal_wrapped(|ui| {
+                let mut remove = None;
+                let removable = measure.ending_start.len() > 1;
+                for (index, number) in measure.ending_start.iter_mut().enumerate() {
+                    ui.add(egui::DragValue::new(number).range(1..=u16::MAX));
+                    if removable && ui.small_button("−").clicked() {
+                        remove = Some(index);
+                    }
                 }
-            }
-            if let Some(index) = remove {
-                measure.ending_start.remove(index);
-            }
-            if start && ui.small_button("+ Number").clicked() {
-                measure.ending_start.push(1);
-            }
-        });
+                if let Some(index) = remove {
+                    measure.ending_start.remove(index);
+                }
+                if ui.small_button("+ Number").clicked() {
+                    measure.ending_start.push(1);
+                }
+            });
+        }
+        ui.checkbox(&mut measure.ending_end, "Ending ends here");
         ui.label(
             RichText::new("Mark the start and end of each ending within the same section.")
                 .small()
@@ -1593,6 +1684,7 @@ impl GigCraftApp {
                     .insert(index, chord);
                 self.selection = Some(Selection { chord: index, ..to });
                 self.measure_selection = Some((to.section, to.measure));
+                self.controls_tab = ControlsTab::Chord;
             }
             (
                 ChartDrag::Measure {
@@ -1637,6 +1729,11 @@ impl GigCraftApp {
                     chord,
                 });
                 self.measure_selection = Some((to_section, index));
+                self.controls_tab = if self.selection.is_some() {
+                    ControlsTab::Chord
+                } else {
+                    ControlsTab::Measure
+                };
             }
             (ChartDrag::Section(from), ChartDrag::Section(to)) => {
                 if from >= self.chart.sections.len() || to > self.chart.sections.len() {
@@ -2072,59 +2169,57 @@ fn callout_editor(ui: &mut egui::Ui, label: &str, callout: &mut Option<Callout>)
 }
 
 fn show_metadata(ui: &mut egui::Ui, metadata: &mut ChartMetadata) {
-    ui.horizontal_wrapped(|ui| {
-        ui.label("Composer");
-        let mut composer = metadata.composer.clone().unwrap_or_default();
-        if ui
-            .add(
-                egui::TextEdit::singleline(&mut composer)
-                    .id(egui::Id::new("chart_composer"))
-                    .hint_text("Optional")
-                    .desired_width(200.0),
-            )
-            .changed()
-        {
-            metadata.composer = if composer.is_empty() {
-                None
-            } else {
-                Some(composer)
-            };
-        }
+    ui.label("Composer");
+    let mut composer = metadata.composer.clone().unwrap_or_default();
+    if ui
+        .add(
+            egui::TextEdit::singleline(&mut composer)
+                .id(egui::Id::new("chart_composer"))
+                .hint_text("Optional")
+                .desired_width(ui.available_width()),
+        )
+        .changed()
+    {
+        metadata.composer = if composer.is_empty() {
+            None
+        } else {
+            Some(composer)
+        };
+    }
 
-        ui.label("Key");
-        {
-            let key = &mut metadata.preferred_key;
-            egui::ComboBox::from_id_salt("key_letter")
-                .selected_text(format!("{:?}", key.tonic.letter))
-                .show_ui(ui, |ui| {
-                    for letter in [
-                        Letter::C,
-                        Letter::D,
-                        Letter::E,
-                        Letter::F,
-                        Letter::G,
-                        Letter::A,
-                        Letter::B,
-                    ] {
-                        ui.selectable_value(&mut key.tonic.letter, letter, format!("{letter:?}"));
-                    }
-                });
-            egui::ComboBox::from_id_salt("key_accidental")
-                .selected_text(match key.tonic.accidental {
-                    Accidental::Natural => "Natural",
-                    Accidental::Sharp => "Sharp",
-                    Accidental::Flat => "Flat",
-                })
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut key.tonic.accidental, Accidental::Natural, "Natural");
-                    ui.selectable_value(&mut key.tonic.accidental, Accidental::Sharp, "Sharp");
-                    ui.selectable_value(&mut key.tonic.accidental, Accidental::Flat, "Flat");
-                });
-        }
-    });
+    ui.label("Key");
     ui.horizontal_wrapped(|ui| {
-        ui.label("Time signature")
-            .on_hover_text("Changing the time signature does not change existing chord durations.");
+        let key = &mut metadata.preferred_key;
+        egui::ComboBox::from_id_salt("key_letter")
+            .selected_text(format!("{:?}", key.tonic.letter))
+            .show_ui(ui, |ui| {
+                for letter in [
+                    Letter::C,
+                    Letter::D,
+                    Letter::E,
+                    Letter::F,
+                    Letter::G,
+                    Letter::A,
+                    Letter::B,
+                ] {
+                    ui.selectable_value(&mut key.tonic.letter, letter, format!("{letter:?}"));
+                }
+            });
+        egui::ComboBox::from_id_salt("key_accidental")
+            .selected_text(match key.tonic.accidental {
+                Accidental::Natural => "Natural",
+                Accidental::Sharp => "Sharp",
+                Accidental::Flat => "Flat",
+            })
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut key.tonic.accidental, Accidental::Natural, "Natural");
+                ui.selectable_value(&mut key.tonic.accidental, Accidental::Sharp, "Sharp");
+                ui.selectable_value(&mut key.tonic.accidental, Accidental::Flat, "Flat");
+            });
+    });
+    ui.label("Time signature")
+        .on_hover_text("Changing the time signature does not change existing chord durations.");
+    ui.horizontal_wrapped(|ui| {
         ui.add(egui::DragValue::new(&mut metadata.time_signature.numerator).range(1..=u16::MAX));
         ui.label("/");
         egui::ComboBox::from_id_salt("time_signature_denominator")
@@ -2139,13 +2234,15 @@ fn show_metadata(ui: &mut egui::Ui, metadata: &mut ChartMetadata) {
                     );
                 }
             });
-        let mut has_tempo = metadata.tempo.is_some();
-        if ui.checkbox(&mut has_tempo, "Tempo").changed() {
-            metadata.tempo = has_tempo.then_some(Tempo {
-                beats_per_minute: 120,
-                beat_unit: NoteValue::Quarter,
-            });
-        }
+    });
+    let mut has_tempo = metadata.tempo.is_some();
+    if ui.checkbox(&mut has_tempo, "Tempo").changed() {
+        metadata.tempo = has_tempo.then_some(Tempo {
+            beats_per_minute: 120,
+            beat_unit: NoteValue::Quarter,
+        });
+    }
+    ui.horizontal_wrapped(|ui| {
         if let Some(tempo) = &mut metadata.tempo {
             ui.add(egui::DragValue::new(&mut tempo.beats_per_minute).range(1..=u16::MAX));
             ui.label("BPM");
@@ -2179,18 +2276,65 @@ fn show_metadata(ui: &mut egui::Ui, metadata: &mut ChartMetadata) {
     });
 }
 
-fn show_chart_options(ui: &mut egui::Ui, options: &mut ChartOptions) {
-    egui::CollapsingHeader::new("Chart options").show(ui, |ui| {
+fn show_chart_options(ui: &mut egui::Ui, options: &mut ChartOptions, tab: &mut OptionsTab) {
+    ui.label(
+        RichText::new("CHART OPTIONS")
+            .small()
+            .strong()
+            .color(theme::ACCENT),
+    );
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.x = 3.0;
+        ui.spacing_mut().button_padding.x = 5.0;
         ui.horizontal_wrapped(|ui| {
-            ui.label("Chord display");
-            ui.selectable_value(&mut options.chord_display, ChordDisplay::Degrees, "Numbers");
-            ui.selectable_value(
-                &mut options.chord_display,
-                ChordDisplay::NoteNames,
-                "Note names",
-            );
+            ui.selectable_value(tab, OptionsTab::Notation, "Notation");
+            ui.selectable_value(tab, OptionsTab::Page, "Page");
+            ui.selectable_value(tab, OptionsTab::Spacing, "Spacing");
         });
-        ui.horizontal_wrapped(|ui| {
+    });
+    ui.add_space(8.0);
+    match tab {
+        OptionsTab::Notation => {
+            ui.label("Chord display");
+            ui.horizontal_wrapped(|ui| {
+                ui.selectable_value(&mut options.chord_display, ChordDisplay::Degrees, "Numbers");
+                ui.selectable_value(
+                    &mut options.chord_display,
+                    ChordDisplay::NoteNames,
+                    "Note names",
+                );
+            });
+            ui.add_space(8.0);
+            ui.label("Chord quality style");
+            egui::Grid::new("chord_styles").show(ui, |ui| {
+                for (label, style, letters, symbols) in [
+                    ("Major seventh", &mut options.major_seventh, "maj", "Δ"),
+                    ("Minor", &mut options.minor, "m", "−"),
+                    ("Augmented", &mut options.augmented, "aug", "+"),
+                    ("Diminished", &mut options.diminished, "dim", "\u{e870}"),
+                ] {
+                    ui.label(label);
+                    let symbol_text = if label == "Diminished" {
+                        RichText::new(symbols)
+                            .font(FontId::new(MUSIC_QUALITY_HEIGHT * 2.0, theme::music_font()))
+                    } else {
+                        RichText::new(symbols)
+                    };
+                    egui::ComboBox::from_id_salt(("chord_style", label))
+                        .selected_text(if *style == SymbolStyle::Letters {
+                            RichText::new(letters)
+                        } else {
+                            symbol_text.clone()
+                        })
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(style, SymbolStyle::Letters, letters);
+                            ui.selectable_value(style, SymbolStyle::Symbols, symbol_text);
+                        });
+                    ui.end_row();
+                }
+            });
+        }
+        OptionsTab::Page => {
             ui.label("Page size");
             egui::ComboBox::from_id_salt("page_size")
                 .selected_text(format!("{:?}", options.page_size))
@@ -2204,25 +2348,21 @@ fn show_chart_options(ui: &mut egui::Ui, options: &mut ChartOptions) {
                         ui.selectable_value(&mut options.page_size, size, format!("{size:?}"));
                     }
                 });
-        });
-        ui.checkbox(&mut options.allow_multiple_pages, "Allow additional pages");
-        ui.checkbox(&mut options.fit_to_page, "Fit chart to one page");
-        ui.add_enabled_ui(!options.fit_to_page, |ui| {
-            ui.horizontal(|ui| {
-                ui.label("Scale");
-                ui.add(
-                    egui::DragValue::new(&mut options.scale_percent)
-                        .range(10..=200)
-                        .suffix("%"),
-                );
+            ui.add_space(8.0);
+            ui.checkbox(&mut options.allow_multiple_pages, "Allow additional pages");
+            ui.checkbox(&mut options.fit_to_page, "Fit chart to one page");
+            ui.add_enabled_ui(!options.fit_to_page, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Scale");
+                    ui.add(
+                        egui::DragValue::new(&mut options.scale_percent)
+                            .range(10..=200)
+                            .suffix("%"),
+                    );
+                });
             });
-        });
-        ui.checkbox(&mut options.section_dividers, "Section dividers");
-        ui.checkbox(
-            &mut options.measure_barlines,
-            "Vertical barlines between measures",
-        );
-        ui.horizontal_wrapped(|ui| {
+        }
+        OptionsTab::Spacing => {
             ui.label("Section heading");
             egui::ComboBox::from_id_salt("heading_placement")
                 .selected_text(if options.heading_placement == HeadingPlacement::Above {
@@ -2242,49 +2382,30 @@ fn show_chart_options(ui: &mut egui::Ui, options: &mut ChartOptions) {
                         "Left column",
                     );
                 });
-        });
-        ui.label("Score spacing");
-        ui.horizontal_wrapped(|ui| {
-            for (label, value) in [
-                ("Chords", &mut options.chord_gutter),
-                ("Measures", &mut options.measure_gutter),
-                ("Groups of four", &mut options.group_gutter),
-                ("Before heading", &mut options.heading_margin_before),
-                ("After heading", &mut options.heading_margin_after),
-                ("Left column gap", &mut options.heading_column_gap),
-                ("Between sections", &mut options.section_margin),
-            ] {
-                ui.label(label);
-                ui.add(egui::DragValue::new(value).range(0..=200));
-            }
-        });
-        ui.horizontal_wrapped(|ui| {
-            for (label, style, letters, symbols) in [
-                ("Major seventh", &mut options.major_seventh, "maj", "Δ"),
-                ("Minor", &mut options.minor, "m", "−"),
-                ("Augmented", &mut options.augmented, "aug", "+"),
-                ("Diminished", &mut options.diminished, "dim", "\u{e870}"),
-            ] {
-                ui.label(label);
-                let symbol_text = if label == "Diminished" {
-                    RichText::new(symbols)
-                        .font(FontId::new(MUSIC_QUALITY_HEIGHT * 2.0, theme::music_font()))
-                } else {
-                    RichText::new(symbols)
-                };
-                egui::ComboBox::from_id_salt(("chord_style", label))
-                    .selected_text(if *style == SymbolStyle::Letters {
-                        RichText::new(letters)
-                    } else {
-                        symbol_text.clone()
-                    })
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(style, SymbolStyle::Letters, letters);
-                        ui.selectable_value(style, SymbolStyle::Symbols, symbol_text);
-                    });
-            }
-        });
-    });
+            ui.checkbox(&mut options.section_dividers, "Section dividers");
+            ui.checkbox(
+                &mut options.measure_barlines,
+                "Vertical barlines between measures",
+            );
+            ui.add_space(8.0);
+            ui.label("Score spacing (SVG units)");
+            egui::Grid::new("score_spacing").show(ui, |ui| {
+                for (label, value) in [
+                    ("Chords", &mut options.chord_gutter),
+                    ("Measures", &mut options.measure_gutter),
+                    ("Groups of four", &mut options.group_gutter),
+                    ("Before heading", &mut options.heading_margin_before),
+                    ("After heading", &mut options.heading_margin_after),
+                    ("Left column gap", &mut options.heading_column_gap),
+                    ("Between sections", &mut options.section_margin),
+                ] {
+                    ui.label(label);
+                    ui.add(egui::DragValue::new(value).range(0..=200));
+                    ui.end_row();
+                }
+            });
+        }
+    }
 }
 
 fn rasterize_preview(svg: &str) -> Result<egui::ColorImage, String> {
@@ -2476,6 +2597,8 @@ mod tests {
             selection: None,
             scroll_to_selection: false,
             measure_selection: None,
+            controls_tab: ControlsTab::default(),
+            options_tab: OptionsTab::default(),
             pending: None,
             confirm_open: false,
             confirm_close: false,
@@ -2518,6 +2641,25 @@ mod tests {
                 }
                 _ => None,
             })
+            .collect()
+    }
+
+    fn chart_handle_centers(output: &egui::FullOutput) -> Vec<Pos2> {
+        let dots: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Circle(circle)
+                    if circle.radius == 1.15 && circle.fill == theme::PAPER_MUTED =>
+                {
+                    Some(circle.center)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(dots.len() % 6, 0);
+        dots.chunks_exact(6)
+            .map(|dots| dots[0] + Vec2::new(2.5, 5.0))
             .collect()
     }
 
@@ -2608,7 +2750,7 @@ mod tests {
         });
         app.measure_selection = Some((0, 0));
         let output = chart_frame(&mut app, &context, Vec::new());
-        let handles = chart_text_centers(&output, "⋮");
+        let handles = chart_handle_centers(&output);
         assert_eq!(handles.len(), 4);
         let headings = chart_text_centers(&output, "MEASURE 1");
         drag_chart(
@@ -2631,7 +2773,7 @@ mod tests {
         assert_eq!(app.measure_selection, Some((1, 1)));
 
         let output = chart_frame(&mut app, &context, Vec::new());
-        let handles = chart_text_centers(&output, "⋮");
+        let handles = chart_handle_centers(&output);
         assert_eq!(handles.len(), 4);
         drag_chart(
             &mut app,
@@ -2662,11 +2804,12 @@ mod tests {
         let mut triplet = measure.chords[0].clone();
         triplet.duration = BeatDuration::new(1, 3).unwrap();
         measure.chords = vec![triplet.clone(), triplet.clone(), triplet];
-        if let ChordSymbol::Degree { root, .. } = &mut measure.chords[2].chord {
+        if let ChordSymbol::Degree { root, .. } = &mut measure.chords[0].chord {
             root.degree = Degree::Seven;
         }
-        let moved = measure.chords[2].clone();
+        let moved = measure.chords[0].clone();
         app.chart.sections[0].measures[1].chords.clear();
+        chart_frame(&mut app, &context, Vec::new());
         let output = chart_frame(&mut app, &context, Vec::new());
         let from = chart_text_centers(&output, "7")[0];
         let to = chart_text_centers(&output, "+ Chord")[0];
@@ -2719,7 +2862,7 @@ mod tests {
         app.chart.sections[0].measures.truncate(1);
         app.chart.add_section();
         let output = chart_frame(&mut app, &context, Vec::new());
-        let handles = chart_text_centers(&output, "⋮");
+        let handles = chart_handle_centers(&output);
         assert_eq!(handles.len(), 3);
         drag_chart(&mut app, &context, handles[1], handles[2]);
         assert!(app.chart.sections[0].measures.is_empty());
@@ -2732,7 +2875,7 @@ mod tests {
         let context = egui::Context::default();
         theme::apply(&context);
         let mut app = app();
-        for _ in 0..24 {
+        for _ in 0..64 {
             app.chart.add_measure(0);
         }
         let output = chart_frame(&mut app, &context, Vec::new());
@@ -3421,6 +3564,7 @@ mod tests {
             }],
         );
         assert!(app.selection.is_some());
+        assert_eq!(app.controls_tab, ControlsTab::Chord);
         tap_shortcut(&mut app, &context, egui::Key::Num2);
         assert!(matches!(
             app.chart.sections[0].measures[0].chords[0].chord,
@@ -3449,6 +3593,141 @@ mod tests {
         );
         assert_eq!(app.selection.unwrap().chord, 1);
         assert_eq!(app.chart.sections[0].measures[1].chords.len(), 2);
+    }
+
+    #[test]
+    fn controls_tabs_fit_and_preserve_options_at_minimum_width() {
+        fn render(
+            app: &mut GigCraftApp,
+            context: &egui::Context,
+            events: Vec<egui::Event>,
+        ) -> egui::FullOutput {
+            let mut output = context.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        Pos2::ZERO,
+                        Vec2::new(250.0, 900.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| app.show_controls(ui),
+            );
+            output.textures_delta.clear();
+            output
+        }
+        fn click(app: &mut GigCraftApp, context: &egui::Context, label: &str) {
+            let output = render(app, context, Vec::new());
+            let position = chart_text_centers(&output, label)[0];
+            render(
+                app,
+                context,
+                vec![
+                    egui::Event::PointerMoved(position),
+                    egui::Event::PointerButton {
+                        pos: position,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+            render(
+                app,
+                context,
+                vec![egui::Event::PointerButton {
+                    pos: position,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+        }
+        fn assert_labels_fit(output: &egui::FullOutput, labels: &[&str]) {
+            for label in labels {
+                let (bounds, clip) = output
+                    .shapes
+                    .iter()
+                    .find_map(|shape| match &shape.shape {
+                        egui::Shape::Text(text) if text.galley.job.text == *label => Some((
+                            text.galley.mesh_bounds.translate(text.pos.to_vec2()),
+                            shape.clip_rect,
+                        )),
+                        _ => None,
+                    })
+                    .expect("label is present");
+                assert!(
+                    bounds.left() >= clip.left() && bounds.right() <= clip.right(),
+                    "{label}"
+                );
+            }
+        }
+
+        let context = egui::Context::default();
+        theme::apply(&context);
+        let mut app = app();
+        let output = render(&mut app, &context, Vec::new());
+        let tabs: Vec<_> = ["Chart", "Chord", "Measure", "Options"]
+            .iter()
+            .map(|label| chart_text_centers(&output, label)[0])
+            .collect();
+        assert!(
+            tabs.iter()
+                .all(|pos| (pos.y - tabs[0].y).abs() < 2.0 && pos.x < 238.0),
+            "{tabs:?}"
+        );
+
+        click(&mut app, &context, "Options");
+        assert_eq!(app.controls_tab, ControlsTab::Options);
+        let output = render(&mut app, &context, Vec::new());
+        assert_labels_fit(&output, &["Notation", "Page", "Spacing", "Diminished"]);
+        click(&mut app, &context, "Note names");
+        assert_eq!(app.chart.options.chord_display, ChordDisplay::NoteNames);
+        click(&mut app, &context, "Page");
+        assert_eq!(app.options_tab, OptionsTab::Page);
+        let previous = app.chart.options.allow_multiple_pages;
+        click(&mut app, &context, "Allow additional pages");
+        assert_ne!(app.chart.options.allow_multiple_pages, previous);
+        click(&mut app, &context, "Spacing");
+        assert_eq!(app.options_tab, OptionsTab::Spacing);
+        let output = render(&mut app, &context, Vec::new());
+        assert_labels_fit(&output, &["Groups of four", "Between sections"]);
+        click(&mut app, &context, "Notation");
+        assert_eq!(app.chart.options.chord_display, ChordDisplay::NoteNames);
+    }
+
+    #[test]
+    fn selecting_measure_opens_its_controls_tab() {
+        let context = egui::Context::default();
+        theme::apply(&context);
+        let mut app = app();
+        let output = chart_frame(&mut app, &context, Vec::new());
+        let position = chart_text_centers(&output, "MEASURE 1")[0];
+        chart_frame(
+            &mut app,
+            &context,
+            vec![
+                egui::Event::PointerMoved(position),
+                egui::Event::PointerButton {
+                    pos: position,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        chart_frame(
+            &mut app,
+            &context,
+            vec![egui::Event::PointerButton {
+                pos: position,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert_eq!(app.measure_selection, Some((0, 0)));
+        assert_eq!(app.controls_tab, ControlsTab::Measure);
     }
 
     #[test]
@@ -3516,6 +3795,143 @@ mod tests {
             assert!(labels.contains(&expected), "missing {expected}");
         }
         output.textures_delta.clear();
+    }
+
+    #[test]
+    fn editor_measure_grid_shows_eight_with_group_gutter() {
+        let context = egui::Context::default();
+        theme::apply(&context);
+        let mut app = app();
+        while app.chart.sections[0].measures.len() < 16 {
+            app.chart.add_measure(0);
+        }
+
+        chart_frame(&mut app, &context, Vec::new());
+        let mut output = chart_frame(&mut app, &context, Vec::new());
+        let mut measure_labels: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => text
+                    .galley
+                    .job
+                    .text
+                    .strip_prefix("MEASURE ")
+                    .and_then(|label| label.parse::<usize>().ok())
+                    .map(|index| (index, text.pos)),
+                _ => None,
+            })
+            .collect();
+        measure_labels.sort_by_key(|(index, _)| *index);
+
+        assert_eq!(measure_labels.len(), 16);
+        assert!(
+            measure_labels[..8]
+                .iter()
+                .all(|(_, pos)| pos.y == measure_labels[0].1.y)
+        );
+        assert!(
+            measure_labels[8..]
+                .iter()
+                .all(|(_, pos)| pos.y == measure_labels[8].1.y)
+        );
+        assert!(measure_labels[8].1.y > measure_labels[0].1.y);
+        let regular_gap = measure_labels[1].1.x - measure_labels[0].1.x;
+        let group_gap = measure_labels[4].1.x - measure_labels[3].1.x;
+        assert!(group_gap > regular_gap + 30.0);
+        assert!((measure_labels[8].1.x - measure_labels[0].1.x).abs() < 1.0);
+        let paper = output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Rect(rect) if rect.fill == theme::PAPER => Some(rect.rect),
+                _ => None,
+            })
+            .expect("chart paper is visible");
+        let cards: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Rect(rect)
+                    if rect.stroke.color == Color32::from_rgb(225, 225, 216) =>
+                {
+                    Some(rect.rect)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(cards.len(), 16);
+        assert!(
+            cards
+                .iter()
+                .all(|card| card.right() <= paper.right() - 20.0)
+        );
+        output.textures_delta.clear();
+
+        app.chart.sections[0].measures[2].line_break_before = true;
+        chart_frame(&mut app, &context, Vec::new());
+        let output = chart_frame(&mut app, &context, Vec::new());
+        let position = |index| chart_text_centers(&output, &format!("MEASURE {index}"))[0];
+        assert!(position(3).y > position(2).y);
+        assert_eq!(position(3).y, position(10).y);
+        assert!(position(11).y > position(10).y);
+        assert!(position(7).x - position(6).x > position(4).x - position(3).x + 30.0);
+    }
+
+    #[test]
+    fn editor_measure_grid_wraps_at_narrow_window_width() {
+        let context = egui::Context::default();
+        theme::apply(&context);
+        let mut app = app();
+        while app.chart.sections[0].measures.len() < 8 {
+            app.chart.add_measure(0);
+        }
+        app.chart.sections[0].measures[0].callout = Some(Callout {
+            text: "A longer measure callout".into(),
+            ..Default::default()
+        });
+        for _ in 0..3 {
+            let mut output = context.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        Pos2::ZERO,
+                        Vec2::new(900.0, 900.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| app.show_chart(ui),
+            );
+            let first = chart_text_centers(&output, "MEASURE 1")[0];
+            let last = chart_text_centers(&output, "MEASURE 8")[0];
+            assert!(last.y > first.y);
+            let paper = output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Rect(rect) if rect.fill == theme::PAPER => Some(rect.rect),
+                    _ => None,
+                })
+                .expect("chart paper is visible");
+            let cards: Vec<_> = output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Rect(rect)
+                        if rect.stroke.color == Color32::from_rgb(225, 225, 216) =>
+                    {
+                        Some(rect.rect)
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(cards.len(), 8);
+            assert!(
+                cards
+                    .iter()
+                    .all(|card| card.right() <= paper.right() - 20.0)
+            );
+            output.textures_delta.clear();
+        }
     }
 
     #[test]
@@ -3836,6 +4252,7 @@ mod tests {
             diminished: SymbolStyle::Symbols,
             ..ChartOptions::default()
         };
+        let mut tab = OptionsTab::Notation;
         let mut render = |events| {
             let mut output = context.run_ui(
                 egui::RawInput {
@@ -3846,37 +4263,11 @@ mod tests {
                     events,
                     ..Default::default()
                 },
-                |ui| show_chart_options(ui, &mut options),
+                |ui| show_chart_options(ui, &mut options, &mut tab),
             );
             output.textures_delta.clear();
             output
         };
-        let initial = render(Vec::new());
-        let position = initial
-            .shapes
-            .iter()
-            .find_map(|shape| match &shape.shape {
-                egui::Shape::Text(text) if text.galley.job.text == "Chart options" => {
-                    Some(text.pos + text.galley.size() / 2.0)
-                }
-                _ => None,
-            })
-            .unwrap();
-        render(vec![
-            egui::Event::PointerMoved(position),
-            egui::Event::PointerButton {
-                pos: position,
-                button: egui::PointerButton::Primary,
-                pressed: true,
-                modifiers: egui::Modifiers::NONE,
-            },
-        ]);
-        render(vec![egui::Event::PointerButton {
-            pos: position,
-            button: egui::PointerButton::Primary,
-            pressed: false,
-            modifiers: egui::Modifiers::NONE,
-        }]);
         let output = render(Vec::new());
         assert!(
             output
@@ -3895,6 +4286,7 @@ mod tests {
         egui_material_icons::initialize(&context);
         context.style_mut_of(egui::Theme::Dark, |style| style.animation_time = 0.0);
         let mut options = ChartOptions::default();
+        let mut tab = OptionsTab::Notation;
         let mut render_options = |events| {
             let mut output = context.run_ui(
                 egui::RawInput {
@@ -3905,28 +4297,11 @@ mod tests {
                     events,
                     ..Default::default()
                 },
-                |ui| show_chart_options(ui, &mut options),
+                |ui| show_chart_options(ui, &mut options, &mut tab),
             );
             output.textures_delta.clear();
             output
         };
-        let output = render_options(Vec::new());
-        let heading = chart_text_centers(&output, "Chart options")[0];
-        render_options(vec![
-            egui::Event::PointerMoved(heading),
-            egui::Event::PointerButton {
-                pos: heading,
-                button: egui::PointerButton::Primary,
-                pressed: true,
-                modifiers: egui::Modifiers::NONE,
-            },
-        ]);
-        render_options(vec![egui::Event::PointerButton {
-            pos: heading,
-            button: egui::PointerButton::Primary,
-            pressed: false,
-            modifiers: egui::Modifiers::NONE,
-        }]);
         let output = render_options(Vec::new());
         let note_names = chart_text_centers(&output, "Note names")[0];
         render_options(vec![

@@ -1,8 +1,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-
-use egui_material_icons::icons::*;
+//use egui_material_icons::icons::*;
 
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result {
