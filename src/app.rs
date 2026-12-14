@@ -885,7 +885,7 @@ impl GigCraftApp {
                         self.start_export(ui.ctx());
                     }
                     if ui.button("Preview").clicked() {
-                        self.preview_open = true;
+                        self.preview_open = !self.preview_open;
                     }
                     if self.is_dirty() {
                         ui.label(RichText::new("Unsaved changes").color(theme::MUTED));
@@ -1858,7 +1858,6 @@ impl GigCraftApp {
             || self.pending.is_some()
             || self.confirm_open
             || self.confirm_close
-            || self.preview_open
             || context.text_edit_focused()
             || egui::Popup::is_any_open(context)
         {
@@ -2032,10 +2031,20 @@ impl GigCraftApp {
             .size_range(min_controls..=max_controls)
             .resizable(true)
             .show(ui, |ui| self.show_controls(ui));
+        if self.preview_open {
+            let available = ui.available_height();
+            let max_preview = (available - 160.0).max(0.0);
+            let min_preview = 120.0_f32.min(max_preview);
+            egui::Panel::bottom("preview_panel")
+                .default_size((available * 0.4).clamp(min_preview, max_preview))
+                .size_range(min_preview..=max_preview)
+                .resizable(true)
+                .show(ui, |ui| self.show_preview(ui));
+        }
         self.show_chart(ui);
     }
 
-    fn show_preview(&mut self, context: &egui::Context) {
+    fn show_preview(&mut self, ui: &mut egui::Ui) {
         if !self.preview_open {
             return;
         }
@@ -2062,7 +2071,7 @@ impl GigCraftApp {
                         .into_iter()
                         .enumerate()
                         .map(|(index, image)| {
-                            context.load_texture(
+                            ui.ctx().load_texture(
                                 format!("chart-preview-{index}"),
                                 image,
                                 egui::TextureOptions::LINEAR,
@@ -2077,28 +2086,37 @@ impl GigCraftApp {
                 }
             }
         }
-        let mut open = self.preview_open;
-        egui::Window::new("Chart preview")
-            .open(&mut open)
-            .default_size([900.0, 650.0])
-            .resizable(true)
-            .show(context, |ui| {
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("CHART PREVIEW")
+                    .small()
+                    .strong()
+                    .color(theme::ACCENT),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.button("Close").clicked() {
+                    self.preview_open = false;
+                }
+            });
+        });
+        ui.separator();
+        egui::ScrollArea::both()
+            .id_salt("preview_scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
                 if let Some(error) = &self.preview_error {
                     ui.colored_label(
                         Color32::LIGHT_RED,
                         format!("Cannot preview chart:\n{error}"),
                     );
                 } else {
-                    egui::ScrollArea::both().show(ui, |ui| {
-                        for texture in &self.preview_textures {
-                            let scale = ui.available_width() / texture.size_vec2().x;
-                            ui.image((texture.id(), texture.size_vec2() * scale));
-                            ui.add_space(12.0);
-                        }
-                    });
+                    for texture in &self.preview_textures {
+                        let scale = ui.available_width() / texture.size_vec2().x;
+                        ui.image((texture.id(), texture.size_vec2() * scale));
+                        ui.add_space(12.0);
+                    }
                 }
             });
-        self.preview_open = open;
     }
 
     fn show_confirmations(&mut self, context: &egui::Context) {
@@ -2532,7 +2550,6 @@ impl eframe::App for GigCraftApp {
             });
         self.handle_chord_shortcuts(ui.ctx());
         self.show_confirmations(ui.ctx());
-        self.show_preview(ui.ctx());
     }
 }
 
@@ -3317,14 +3334,18 @@ mod tests {
             assert_eq!(app.chart, original);
         }
         app.preview_open = true;
+        run_shortcut(&mut app, &context, Vec::new());
         tap_shortcut_with_modifiers(
             &mut app,
             &context,
-            egui::Key::ArrowRight,
+            egui::Key::ArrowLeft,
             egui::Modifiers::SHIFT,
         );
         assert_eq!(app.selection, Some(selected));
-        assert_eq!(app.chart, original);
+        assert_eq!(
+            app.chart.sections[0].measures[0].chords.len(),
+            original.sections[0].measures[0].chords.len() + 1
+        );
     }
 
     #[test]
@@ -3446,7 +3467,7 @@ mod tests {
     }
 
     #[test]
-    fn chord_shortcuts_do_not_override_text_input_modifiers_or_preview() {
+    fn chord_shortcuts_respect_text_and_modifiers_with_preview_open() {
         let context = egui::Context::default();
         theme::apply(&context);
         let mut app = app();
@@ -3510,8 +3531,19 @@ mod tests {
         );
         assert_eq!(app.chart.sections[0].measures[0].chords[0], original);
         app.preview_open = true;
-        tap_shortcut(&mut app, &context, egui::Key::Delete);
-        assert_eq!(app.chart.sections[0].measures[0].chords[0], original);
+        run_shortcut(&mut app, &context, Vec::new());
+        tap_shortcut(&mut app, &context, egui::Key::Num5);
+        assert!(matches!(
+            app.chart.sections[0].measures[0].chords[0].chord,
+            ChordSymbol::Degree {
+                root: ScaleDegree {
+                    degree: Degree::Five,
+                    ..
+                },
+                ..
+            }
+        ));
+        assert_eq!(app.preview_chart.as_ref(), Some(&app.chart));
     }
 
     #[test]
@@ -5108,6 +5140,172 @@ mod tests {
     }
 
     #[test]
+    fn docked_preview_resizes_scrolls_and_can_be_closed() {
+        fn render(
+            app: &mut GigCraftApp,
+            context: &egui::Context,
+            events: Vec<egui::Event>,
+        ) -> egui::FullOutput {
+            let mut output = context.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        Pos2::ZERO,
+                        Vec2::new(900.0, 600.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    app.show_toolbar(ui);
+                    app.show_workspace(ui);
+                },
+            );
+            output.textures_delta.clear();
+            output
+        }
+        let context = egui::Context::default();
+        theme::apply(&context);
+        let mut app = app();
+        app.preview_open = true;
+        render(&mut app, &context, Vec::new());
+        let output = render(&mut app, &context, Vec::new());
+        let preview = || {
+            egui::containers::panel::PanelState::load(&context, egui::Id::new("preview_panel"))
+                .unwrap()
+                .outer_rect
+        };
+        let controls =
+            egui::containers::panel::PanelState::load(&context, egui::Id::new("controls_panel"))
+                .unwrap()
+                .outer_rect;
+        let before = preview();
+        assert!(before.right() <= controls.left() + 1.0);
+        assert!(chart_text_centers(&output, "CHART")[0].y < before.top());
+        assert!(chart_text_centers(&output, "CHART PREVIEW")[0].y > before.top());
+        assert!(before.top() >= 160.0);
+
+        let start = Pos2::new(before.center().x, before.top() + 2.0);
+        let end = start - Vec2::new(0.0, 70.0);
+        render(
+            &mut app,
+            &context,
+            vec![
+                egui::Event::PointerMoved(start),
+                egui::Event::PointerButton {
+                    pos: start,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        render(&mut app, &context, vec![egui::Event::PointerMoved(end)]);
+        render(
+            &mut app,
+            &context,
+            vec![egui::Event::PointerButton {
+                pos: end,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        let output = render(&mut app, &context, Vec::new());
+        assert!(
+            preview().height() > before.height() + 40.0,
+            "before {before:?}, after {:?}",
+            preview()
+        );
+        let texture = app.preview_textures[0].id();
+        let image_top = |output: &egui::FullOutput| {
+            output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Rect(rect) if rect.fill_texture_id() == texture => {
+                        Some(rect.rect.top())
+                    }
+                    _ => None,
+                })
+                .expect("preview image")
+        };
+        let top = image_top(&output);
+        let pointer = preview().center();
+        render(
+            &mut app,
+            &context,
+            vec![
+                egui::Event::PointerMoved(pointer),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: Vec2::new(0.0, -100.0),
+                    phase: egui::TouchPhase::Move,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        let output = render(&mut app, &context, Vec::new());
+        assert!(image_top(&output) < top);
+
+        let close = chart_text_centers(&output, "Close")[0];
+        render(
+            &mut app,
+            &context,
+            vec![
+                egui::Event::PointerMoved(close),
+                egui::Event::PointerButton {
+                    pos: close,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        render(
+            &mut app,
+            &context,
+            vec![egui::Event::PointerButton {
+                pos: close,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert!(!app.preview_open);
+        let output = render(&mut app, &context, Vec::new());
+        assert!(chart_text_centers(&output, "CHART PREVIEW").is_empty());
+        let open = chart_text_centers(&output, "Preview")[0];
+        render(
+            &mut app,
+            &context,
+            vec![
+                egui::Event::PointerMoved(open),
+                egui::Event::PointerButton {
+                    pos: open,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        render(
+            &mut app,
+            &context,
+            vec![egui::Event::PointerButton {
+                pos: open,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert!(app.preview_open);
+        assert!(
+            !chart_text_centers(&render(&mut app, &context, Vec::new()), "CHART PREVIEW")
+                .is_empty()
+        );
+    }
+
+    #[test]
     fn unsupported_fractional_duration_reports_preview_and_export_errors() {
         let context = egui::Context::default();
         theme::apply(&context);
@@ -5119,7 +5317,7 @@ mod tests {
             && message.contains("measure 1, chord 1")
             && message.contains("5/7")));
         app.preview_open = true;
-        let mut output = context.run_ui(Default::default(), |ui| app.show_preview(ui.ctx()));
+        let mut output = context.run_ui(Default::default(), |ui| app.show_preview(ui));
         output.textures_delta.clear();
         assert!(
             app.preview_error.as_ref().is_some_and(
@@ -5155,16 +5353,16 @@ mod tests {
         assert!(dark_pixels > 30, "title text must appear in preview");
 
         app.preview_open = true;
-        let mut output = context.run_ui(Default::default(), |ui| app.show_preview(ui.ctx()));
+        let mut output = context.run_ui(Default::default(), |ui| app.show_preview(ui));
         output.textures_delta.clear();
         assert!(!app.preview_textures.is_empty());
         app.chart.metadata.title.clear();
-        let mut output = context.run_ui(Default::default(), |ui| app.show_preview(ui.ctx()));
+        let mut output = context.run_ui(Default::default(), |ui| app.show_preview(ui));
         output.textures_delta.clear();
         assert!(app.preview_textures.is_empty());
         assert!(app.preview_error.is_some());
         app.chart.metadata.title = "Updated".into();
-        let mut output = context.run_ui(Default::default(), |ui| app.show_preview(ui.ctx()));
+        let mut output = context.run_ui(Default::default(), |ui| app.show_preview(ui));
         output.textures_delta.clear();
         assert!(!app.preview_textures.is_empty());
         assert_eq!(
