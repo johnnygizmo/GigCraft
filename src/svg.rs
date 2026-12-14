@@ -3,7 +3,8 @@ use std::fmt::Write;
 use crate::{
     model::{
         BeatDuration, Callout, CalloutPlacement, ChartDocument, ChartOptions, ChordEvent,
-        ChordMarking, ChordSymbol, HeadingPlacement, Measure, NoteValue, Section, TimeSignature,
+        ChordMarking, ChordSymbol, HeadingPlacement, Measure, MusicalKey, NoteValue, Section,
+        TimeSignature,
     },
     notation::{
         AUGMENTATION_DOT_GAP_EM, ChordPartKind, DurationModifier, DurationPreset,
@@ -118,6 +119,7 @@ struct MeasurePosition {
 struct RenderSettings<'a> {
     time_signature: TimeSignature,
     options: &'a ChartOptions,
+    key: &'a MusicalKey,
     font: &'a ttf_parser::Face<'a>,
     music: &'a ttf_parser::Face<'a>,
 }
@@ -324,6 +326,7 @@ fn row_callouts(
     font: &ttf_parser::Face<'_>,
     music: &ttf_parser::Face<'_>,
     options: &ChartOptions,
+    key: &MusicalKey,
 ) -> Result<RowCallouts, String> {
     let mut lanes = RowCallouts::default();
     let mut has_ending = false;
@@ -363,7 +366,7 @@ fn row_callouts(
             match chord.marking {
                 ChordMarking::Choke | ChordMarking::Push => marking_top = marking_top.min(-42.0),
                 ChordMarking::Hold => {
-                    let outline = chord_outline(font, music, &chord.chord, options)?;
+                    let outline = chord_outline(font, music, &chord.chord, options, key)?;
                     let (_, _, half_height, center_y) = outline.diamond();
                     marking_top = marking_top.min(center_y - half_height);
                     lanes.bottom_extra = lanes
@@ -432,6 +435,7 @@ fn chord_outline(
     music: &ttf_parser::Face<'_>,
     chord: &ChordSymbol,
     options: &ChartOptions,
+    key: &MusicalKey,
 ) -> Result<ChordOutline, String> {
     let mut pen = 0.0;
     let mut left = f32::INFINITY;
@@ -446,7 +450,7 @@ fn chord_outline(
         .y_max as f32
         * 22.0
         / f32::from(font.units_per_em());
-    let parts = chord_parts(chord, options);
+    let parts = chord_parts(chord, options, key);
     let minor_quality_height = if let Some(index) = parts.iter().position(|(value, _)| value == "-")
     {
         let digits = parts
@@ -679,13 +683,14 @@ fn measure_width(
     measure: &Measure,
     time_signature: TimeSignature,
     options: &ChartOptions,
+    key: &MusicalKey,
     font: &ttf_parser::Face<'_>,
     music: &ttf_parser::Face<'_>,
 ) -> Result<f32, String> {
     let show_rhythm = needs_rhythm(measure, time_signature);
     let mut chords_width = 0.0_f32;
     for event in &measure.chords {
-        let outline = chord_outline(font, music, &event.chord, options)?;
+        let outline = chord_outline(font, music, &event.chord, options, key)?;
         chords_width += chord_footprint(event, &outline, time_signature, show_rhythm, music)?;
     }
     let width = (chords_width
@@ -745,6 +750,7 @@ fn section_columns(
     section: &Section,
     time_signature: TimeSignature,
     options: &ChartOptions,
+    key: &MusicalKey,
     font: &ttf_parser::Face<'_>,
     music: &ttf_parser::Face<'_>,
     available_width: f32,
@@ -767,7 +773,7 @@ fn section_columns(
                 let column = &mut columns[offset];
                 let (left, right) = measure_padding(measure);
                 column.content_width = column.content_width.max(
-                    measure_width(measure, time_signature, options, font, music)?
+                    measure_width(measure, time_signature, options, key, font, music)?
                         - left
                         - if measure.close_repeat { 16.0 } else { 0.0 },
                 );
@@ -817,6 +823,7 @@ fn draw_measure(
     let RenderSettings {
         time_signature,
         options,
+        key,
         font,
         music,
     } = *settings;
@@ -836,7 +843,7 @@ fn draw_measure(
         let outlines = measure
             .chords
             .iter()
-            .map(|event| chord_outline(font, music, &event.chord, options))
+            .map(|event| chord_outline(font, music, &event.chord, options, key))
             .collect::<Result<Vec<_>, _>>()?;
         let marking_top =
             measure
@@ -928,7 +935,7 @@ fn draw_measure(
                     "class=\"triplet-number\" text-anchor=\"middle\"",
                 );
             }
-            let value = event.chord.to_nashville_text_with_options(options);
+            let value = event.chord.to_display_text(options, key);
             let origin = cx - (outline.left + outline.right) / 2.0;
             if index == 0 {
                 first_left = origin + outline.left;
@@ -1063,7 +1070,8 @@ fn render_layout(chart: &ChartDocument, scale: f32) -> Result<Vec<String>, Strin
         .map_err(|error| format!("Could not read score font: {error:?}"))?;
     let music = ttf_parser::Face::parse(include_bytes!(env!("LELAND_FONT_PATH")), 0)
         .map_err(|error| format!("Could not read Leland font: {error:?}"))?;
-    if let Some(key) = &chart.metadata.preferred_key {
+    {
+        let key = &chart.metadata.preferred_key;
         let accidental = accidental_glyph(key.tonic.accidental);
         writeln!(body, "<circle class=\"key-circle\" cx=\"72\" cy=\"66\" r=\"21\" fill=\"none\" stroke=\"#222\" stroke-width=\"1.5\"/>").unwrap();
         text(
@@ -1170,6 +1178,7 @@ fn render_layout(chart: &ChartDocument, scale: f32) -> Result<Vec<String>, Strin
             section,
             time_signature,
             &chart.options,
+            &chart.metadata.preferred_key,
             &font,
             &music,
             score_width,
@@ -1189,6 +1198,7 @@ fn render_layout(chart: &ChartDocument, scale: f32) -> Result<Vec<String>, Strin
                     &font,
                     &music,
                     &chart.options,
+                    &chart.metadata.preferred_key,
                 )
             })
             .transpose()?;
@@ -1259,6 +1269,7 @@ fn render_layout(chart: &ChartDocument, scale: f32) -> Result<Vec<String>, Strin
         let settings = RenderSettings {
             time_signature,
             options: &chart.options,
+            key: &chart.metadata.preferred_key,
             font: &font,
             music: &music,
         };
@@ -1272,6 +1283,7 @@ fn render_layout(chart: &ChartDocument, scale: f32) -> Result<Vec<String>, Strin
                 &font,
                 &music,
                 &chart.options,
+                &chart.metadata.preferred_key,
             )?;
             y += lanes.above();
             if y + lanes.bottom() > bottom {
@@ -1358,10 +1370,15 @@ fn render_layout(chart: &ChartDocument, scale: f32) -> Result<Vec<String>, Strin
         }
     }
     pages.push(body);
+    let chart_description = if chart.options.chord_display == crate::model::ChordDisplay::Degrees {
+        "Nashville number chart"
+    } else {
+        "Chord-name chart"
+    };
     Ok(pages.into_iter().map(|body| format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{page_width}in\" height=\"{page_height}in\" viewBox=\"0 0 {PAGE_WIDTH} {page_height_units}\">\n\
          <title>{}</title>\n\
-         <desc>Nashville number chart. Underlines group chords in a measure; rhythm notes mark triplets and fractional beats, and counts use the time-signature beat.</desc>\n\
+         <desc>{chart_description}. Underlines group chords in a measure; rhythm notes mark triplets and fractional beats, and counts use the time-signature beat.</desc>\n\
          <rect width=\"100%\" height=\"100%\" fill=\"white\"/>\n\
          <g fill=\"#222\" font-family=\"Arial, sans-serif\" transform=\"translate({LEFT} {LEFT}) scale({scale}) translate(-{LEFT} -{LEFT})\">\n{body}</g>\n</svg>\n",
         escape(&chart.metadata.title)
@@ -1436,8 +1453,34 @@ pub(crate) fn render_pages(chart: &ChartDocument) -> Result<Vec<String>, String>
 mod tests {
     use super::*;
     use crate::model::{
-        Accidental, ChordQuality, ChordSymbol, Degree, ScaleDegree, SymbolStyle, Tempo,
+        Accidental, ChordDisplay, ChordQuality, ChordSymbol, Degree, Letter, ScaleDegree,
+        SymbolStyle, Tempo,
     };
+
+    #[test]
+    fn note_name_mode_renders_and_transposes_root_and_bass() {
+        let mut chart = ChartDocument::default();
+        chart.sections[0].measures.truncate(1);
+        chart.sections[0].measures[0].chords[0].chord = ChordSymbol::Degree {
+            root: ScaleDegree::new(Degree::Three, Accidental::Flat),
+            quality: ChordQuality::Minor7,
+            bass: Some(ScaleDegree::new(Degree::Five, Accidental::Natural)),
+        };
+        chart.sections[0].measures[0].chords[0].marking = ChordMarking::Hold;
+        let original = chart.sections[0].measures[0].chords[0].chord.clone();
+        assert!(render(&chart).unwrap().contains("aria-label=\"b3-7/5\""));
+        chart.options.chord_display = ChordDisplay::NoteNames;
+        chart.metadata.preferred_key.tonic.letter = Letter::B;
+        chart.metadata.preferred_key.tonic.accidental = Accidental::Flat;
+        let svg = render(&chart).unwrap();
+        assert!(svg.contains("aria-label=\"Db-7/F\""));
+        assert!(svg.contains("class=\"chord-hold\""));
+        assert!(svg.contains("class=\"accidental\""));
+        chart.metadata.preferred_key.tonic.letter = Letter::G;
+        chart.metadata.preferred_key.tonic.accidental = Accidental::Natural;
+        assert!(render(&chart).unwrap().contains("aria-label=\"Bb-7/D\""));
+        assert_eq!(chart.sections[0].measures[0].chords[0].chord, original);
+    }
 
     #[test]
     fn diminished_symbols_are_outlined_from_leland_in_the_score() {
@@ -2112,7 +2155,14 @@ mod tests {
                     .unwrap()
                     .parse()
                     .unwrap();
-                let outline = chord_outline(&font, &music, &event.chord, &chart.options).unwrap();
+                let outline = chord_outline(
+                    &font,
+                    &music,
+                    &event.chord,
+                    &chart.options,
+                    &chart.metadata.preferred_key,
+                )
+                .unwrap();
                 origin + (outline.left + outline.right) / 2.0
             })
             .collect();
@@ -2232,6 +2282,7 @@ mod tests {
             &music,
             &chart.sections[0].measures[0].chords[0].chord,
             &chart.options,
+            &chart.metadata.preferred_key,
         )
         .unwrap();
         let (_, half_width, half_height, center_y) = outline.diamond();
@@ -2299,6 +2350,7 @@ mod tests {
             &music,
             &chart.sections[0].measures[0].chords[0].chord,
             &chart.options,
+            &chart.metadata.preferred_key,
         )
         .unwrap();
         assert!(
@@ -2389,6 +2441,7 @@ mod tests {
             &music,
             &chart.sections[0].measures[0].chords[0].chord,
             &chart.options,
+            &chart.metadata.preferred_key,
         )
         .unwrap()
         .left;
@@ -2397,6 +2450,7 @@ mod tests {
             &music,
             &chart.sections[0].measures[0].chords[1].chord,
             &chart.options,
+            &chart.metadata.preferred_key,
         )
         .unwrap()
         .right;
@@ -2531,6 +2585,7 @@ mod tests {
                 &music,
                 &chart.sections[0].measures[0].chords[0].chord,
                 &chart.options,
+                &chart.metadata.preferred_key,
             )
             .unwrap();
             let second = chord_outline(
@@ -2538,6 +2593,7 @@ mod tests {
                 &music,
                 &chart.sections[0].measures[0].chords[1].chord,
                 &chart.options,
+                &chart.metadata.preferred_key,
             )
             .unwrap();
             let gap = origins[1] + second.left - origins[0] - first.right;
@@ -2586,7 +2642,14 @@ mod tests {
             .filter(|line| line.contains("class=\"chord\""))
             .zip(&chart.sections[0].measures[0].chords)
             .map(|(line, event)| {
-                let outline = chord_outline(&font, &music, &event.chord, &chart.options).unwrap();
+                let outline = chord_outline(
+                    &font,
+                    &music,
+                    &event.chord,
+                    &chart.options,
+                    &chart.metadata.preferred_key,
+                )
+                .unwrap();
                 chord_origin(line).0 + (outline.left + outline.right) / 2.0
             })
             .collect();
@@ -2595,6 +2658,7 @@ mod tests {
             &music,
             &chart.sections[0].measures[0].chords[0].chord,
             &chart.options,
+            &chart.metadata.preferred_key,
         )
         .unwrap();
         let third = chord_outline(
@@ -2602,6 +2666,7 @@ mod tests {
             &music,
             &chart.sections[0].measures[0].chords[2].chord,
             &chart.options,
+            &chart.metadata.preferred_key,
         )
         .unwrap();
         let callout_width = callout_size(
@@ -2847,13 +2912,7 @@ mod tests {
             quality: ChordQuality::Minor7,
             bass: Some(ScaleDegree::new(Degree::Three, Accidental::Flat)),
         };
-        chart
-            .metadata
-            .preferred_key
-            .as_mut()
-            .unwrap()
-            .tonic
-            .accidental = Accidental::Flat;
+        chart.metadata.preferred_key.tonic.accidental = Accidental::Flat;
         let changed = render(&chart).unwrap();
         let headings = |svg: &str| {
             svg.lines()
@@ -2908,7 +2967,8 @@ mod tests {
                 quality,
                 bass: Some(ScaleDegree::new(Degree::Five, Accidental::Flat)),
             };
-            let outline = chord_outline(&font, &music, &symbol, &options).unwrap();
+            let outline =
+                chord_outline(&font, &music, &symbol, &options, &MusicalKey::default()).unwrap();
             let sign = outline
                 .paths
                 .split("<path ")

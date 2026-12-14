@@ -1,6 +1,6 @@
 use crate::model::{
-    Accidental, BeatDuration, ChartOptions, ChordEvent, ChordMarking, ChordQuality, ChordSymbol,
-    ScaleDegree, SymbolStyle,
+    Accidental, BeatDuration, ChartOptions, ChordDisplay, ChordEvent, ChordMarking, ChordQuality,
+    ChordSymbol, MusicalKey, ScaleDegree, SymbolStyle,
 };
 
 pub(crate) fn marking_glyph(marking: ChordMarking) -> Option<char> {
@@ -38,17 +38,9 @@ pub(crate) fn accidental_glyph(accidental: Accidental) -> Option<char> {
 pub(crate) fn chord_parts(
     chord: &ChordSymbol,
     options: &ChartOptions,
+    key: &MusicalKey,
 ) -> Vec<(String, ChordPartKind)> {
     let mut parts = Vec::new();
-    let mut add_degree = |degree: &ScaleDegree| {
-        if let Some(glyph) = accidental_glyph(degree.accidental) {
-            parts.push((glyph.to_string(), ChordPartKind::Accidental));
-        }
-        parts.push((
-            ScaleDegree::new(degree.degree, Accidental::Natural).to_string(),
-            ChordPartKind::Normal,
-        ));
-    };
     match chord {
         ChordSymbol::NoChord => parts.push(("N.C.".to_owned(), ChordPartKind::Normal)),
         ChordSymbol::Degree {
@@ -56,7 +48,7 @@ pub(crate) fn chord_parts(
             quality,
             bass,
         } => {
-            add_degree(root);
+            add_degree(&mut parts, *root, options.chord_display, key);
             let suffix = quality.suffix(options);
             if options.diminished == SymbolStyle::Symbols
                 && matches!(
@@ -86,17 +78,41 @@ pub(crate) fn chord_parts(
             }
             if let Some(bass) = bass {
                 parts.push(("/".to_owned(), ChordPartKind::Normal));
-                if let Some(glyph) = accidental_glyph(bass.accidental) {
-                    parts.push((glyph.to_string(), ChordPartKind::Accidental));
-                }
-                parts.push((
-                    ScaleDegree::new(bass.degree, Accidental::Natural).to_string(),
-                    ChordPartKind::Normal,
-                ));
+                add_degree(&mut parts, *bass, options.chord_display, key);
             }
         }
     }
     parts
+}
+
+fn add_degree(
+    parts: &mut Vec<(String, ChordPartKind)>,
+    degree: ScaleDegree,
+    display: ChordDisplay,
+    key: &MusicalKey,
+) {
+    if display == ChordDisplay::NoteNames {
+        let (letter, alteration) = degree.note_components(key);
+        parts.push((format!("{letter:?}"), ChordPartKind::Normal));
+        let accidental = if alteration < 0 {
+            Accidental::Flat
+        } else {
+            Accidental::Sharp
+        };
+        if let Some(glyph) = accidental_glyph(accidental) {
+            for _ in 0..alteration.unsigned_abs() {
+                parts.push((glyph.to_string(), ChordPartKind::Accidental));
+            }
+        }
+    } else {
+        if let Some(glyph) = accidental_glyph(degree.accidental) {
+            parts.push((glyph.to_string(), ChordPartKind::Accidental));
+        }
+        parts.push((
+            ScaleDegree::new(degree.degree, Accidental::Natural).to_string(),
+            ChordPartKind::Normal,
+        ));
+    }
 }
 
 pub(crate) struct DurationPreset {
@@ -240,6 +256,64 @@ mod tests {
     use super::*;
 
     #[test]
+    fn note_names_put_accidentals_after_notes_for_root_and_bass() {
+        use crate::model::{Degree, KeyMode, Letter, PitchClass};
+        let chord = ChordSymbol::Degree {
+            root: ScaleDegree::new(Degree::Three, Accidental::Flat),
+            quality: ChordQuality::Minor,
+            bass: Some(ScaleDegree::new(Degree::Seven, Accidental::Natural)),
+        };
+        let key = MusicalKey {
+            tonic: PitchClass {
+                letter: Letter::B,
+                accidental: Accidental::Flat,
+            },
+            mode: KeyMode::Major,
+        };
+        let options = ChartOptions {
+            chord_display: ChordDisplay::NoteNames,
+            ..ChartOptions::default()
+        };
+        let parts = chord_parts(&chord, &options, &key);
+        assert_eq!(
+            parts
+                .iter()
+                .map(|(text, _)| text.as_str())
+                .collect::<Vec<_>>(),
+            vec!["D", "\u{e260}", "-", "/", "A"]
+        );
+        assert!(parts[1].1 == ChordPartKind::Accidental);
+        let numbers = chord_parts(&chord, &ChartOptions::default(), &key);
+        assert_eq!(
+            numbers
+                .iter()
+                .map(|(text, _)| text.as_str())
+                .collect::<Vec<_>>(),
+            vec!["\u{e260}", "3", "-", "/", "7"]
+        );
+        let sharp_key = MusicalKey {
+            tonic: PitchClass {
+                letter: Letter::F,
+                accidental: Accidental::Sharp,
+            },
+            mode: KeyMode::Major,
+        };
+        let double_sharp = ChordSymbol::Degree {
+            root: ScaleDegree::new(Degree::Seven, Accidental::Sharp),
+            quality: ChordQuality::Major,
+            bass: None,
+        };
+        let parts = chord_parts(&double_sharp, &options, &sharp_key);
+        assert_eq!(
+            parts
+                .iter()
+                .map(|(text, _)| text.as_str())
+                .collect::<Vec<_>>(),
+            vec!["E", "\u{e262}", "\u{e262}"]
+        );
+    }
+
+    #[test]
     fn diminished_symbols_use_leland_and_plus_minus_are_enlarged() {
         let mut options = ChartOptions {
             diminished: SymbolStyle::Symbols,
@@ -257,7 +331,7 @@ mod tests {
             (ChordQuality::Diminished7, DIMINISHED_GLYPH, true),
             (ChordQuality::HalfDiminished7, HALF_DIMINISHED_GLYPH, true),
         ] {
-            let parts = chord_parts(&chord(quality), &options);
+            let parts = chord_parts(&chord(quality), &options, &MusicalKey::default());
             assert!(
                 parts.iter().any(|(text, kind)| text == &glyph.to_string()
                     && *kind == ChordPartKind::MusicQuality)
@@ -269,7 +343,7 @@ mod tests {
             (ChordQuality::Minor7, "-"),
             (ChordQuality::Augmented, "+"),
         ] {
-            let parts = chord_parts(&chord(quality), &options);
+            let parts = chord_parts(&chord(quality), &options, &MusicalKey::default());
             assert!(
                 parts
                     .iter()
@@ -278,9 +352,13 @@ mod tests {
         }
         options.diminished = SymbolStyle::Letters;
         assert!(
-            chord_parts(&chord(ChordQuality::HalfDiminished7), &options)
-                .iter()
-                .any(|(text, kind)| text == "m7b5" && *kind == ChordPartKind::Quality)
+            chord_parts(
+                &chord(ChordQuality::HalfDiminished7),
+                &options,
+                &MusicalKey::default()
+            )
+            .iter()
+            .any(|(text, kind)| text == "m7b5" && *kind == ChordPartKind::Quality)
         );
     }
 

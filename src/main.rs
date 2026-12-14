@@ -1,7 +1,12 @@
+
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+
+use egui_material_icons::icons::*;
 
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result {
+    
     let viewport = eframe::egui::ViewportBuilder::default()
         .with_title("GigCraft")
         .with_inner_size([1280.0, 840.0])
@@ -12,10 +17,11 @@ fn main() -> eframe::Result {
     };
 
     eframe::run_native(
-        "GigCraft",
-        options,
-        Box::new(|creation_context| {
-            Ok(Box::new(gigcraft::app::GigCraftApp::new(creation_context)))
+    "GigCraft",
+    options,
+    Box::new(|creation_context| {
+        egui_material_icons::initialize(&creation_context.egui_ctx);
+        Ok(Box::new(gigcraft::app::GigCraftApp::new(creation_context)))
         }),
     )
 }

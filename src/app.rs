@@ -1,5 +1,7 @@
 use std::{sync::Arc, time::Duration};
 
+use egui_material_icons::icons::*;
+
 use eframe::egui::{
     self, Align, Color32, FontFamily, FontId, Frame, Galley, Layout, Pos2, RichText, Sense, Stroke,
     StrokeKind, Vec2,
@@ -9,9 +11,9 @@ use crate::{
     file_io::{self, FileOperation, FileResult},
     model::{
         Accidental, BeatDuration, Callout, CalloutPlacement, ChartDocument, ChartMetadata,
-        ChartOptions, ChordEvent, ChordMarking, ChordQuality, ChordSymbol, Degree,
-        HeadingPlacement, KeyMode, Letter, Measure, MusicalKey, NoteValue, PageSize, PitchClass,
-        ScaleDegree, SymbolStyle, Tempo,
+        ChartOptions, ChordDisplay, ChordEvent, ChordMarking, ChordQuality, ChordSymbol, Degree,
+        HeadingPlacement, KeyMode, Letter, Measure, MusicalKey, NoteValue, PageSize, ScaleDegree,
+        SymbolStyle, Tempo,
     },
     notation::{
         AUGMENTATION_DOT_GAP_EM, ChordPartKind, DURATION_PRESETS, DurationModifier, DurationPreset,
@@ -74,7 +76,7 @@ fn chart_drop_target(
 
 fn drag_handle(ui: &mut egui::Ui, item: ChartDrag, description: &str) {
     let response = ui
-        .add(egui::Button::new("⋮").small().sense(Sense::drag()))
+        .add(egui::Button::new(ICON_DRAG_INDICATOR).small().sense(Sense::drag()))
         .on_hover_text(description);
     response.dnd_set_drag_payload(item);
 }
@@ -266,13 +268,14 @@ fn chord_button_layout(
     ui: &mut egui::Ui,
     chord: &ChordEvent,
     options: &ChartOptions,
+    key: &MusicalKey,
     grouped: bool,
 ) -> ChordButtonLayout {
     let mut duration = duration_galleys(ui, chord.duration, theme::PAPER_INK);
     if grouped {
         duration.triplet = None;
     }
-    let chord_galleys: Vec<_> = chord_parts(&chord.chord, options)
+    let chord_galleys: Vec<_> = chord_parts(&chord.chord, options, key)
         .into_iter()
         .map(|(part, kind)| {
             ui.fonts_mut(|fonts| {
@@ -381,9 +384,10 @@ fn chord_button(
     chord: &ChordEvent,
     selected: bool,
     options: &ChartOptions,
+    key: &MusicalKey,
 ) -> egui::Response {
-    let layout = chord_button_layout(ui, chord, options, false);
-    paint_chord_button(ui, chord, selected, options, layout, None)
+    let layout = chord_button_layout(ui, chord, options, key, false);
+    paint_chord_button(ui, chord, selected, options, key, layout, None)
 }
 
 fn paint_chord_button(
@@ -391,6 +395,7 @@ fn paint_chord_button(
     chord: &ChordEvent,
     selected: bool,
     options: &ChartOptions,
+    key: &MusicalKey,
     layout: ChordButtonLayout,
     group: Option<(f32, f32)>,
 ) -> egui::Response {
@@ -405,7 +410,7 @@ fn paint_chord_button(
         chord_bottom,
         width,
     } = layout;
-    let text = chord.chord.to_nashville_text_with_options(options);
+    let text = chord.chord.to_display_text(options, key);
     let duration_height = duration.size().y;
     let duration_top = group.map_or_else(
         || (53.0 - duration_height / 2.0).max(chord_bottom + 10.0),
@@ -516,12 +521,13 @@ fn triplet_group_buttons(
     chords: &[ChordEvent],
     selected: Option<usize>,
     options: &ChartOptions,
+    key: &MusicalKey,
     scroll_to_selected: bool,
     mut chord_response: impl FnMut(&mut egui::Ui, usize, &egui::Response),
 ) -> (Option<usize>, Option<egui::Rect>) {
     let layouts: Vec<_> = chords
         .iter()
-        .map(|chord| chord_button_layout(ui, chord, options, true))
+        .map(|chord| chord_button_layout(ui, chord, options, key, true))
         .collect();
     let label = ui.fonts_mut(|fonts| {
         fonts.layout_no_wrap(
@@ -558,6 +564,7 @@ fn triplet_group_buttons(
                     chord,
                     selected == Some(index),
                     options,
+                    key,
                     layout,
                     Some((duration_top, height)),
                 );
@@ -744,11 +751,7 @@ impl GigCraftApp {
                             .expect("chart JSON was already parsed successfully");
                         let migrated = source != chart;
                         let converted_key = source.schema_version == 1
-                            && source
-                                .metadata
-                                .preferred_key
-                                .as_ref()
-                                .is_some_and(|key| key.mode == KeyMode::Minor);
+                            && source.metadata.preferred_key.mode == KeyMode::Minor;
                         self.saved_chart = source;
                         self.chart = chart;
                         self.selection = None;
@@ -882,6 +885,7 @@ impl GigCraftApp {
                         ui.set_min_width(ui.available_width());
                         let time_signature = self.chart.metadata.time_signature;
                         let chart_options = self.chart.options.clone();
+                        let chart_key = self.chart.metadata.preferred_key.clone();
                         if let Some((is_error, message)) = &self.status {
                             ui.colored_label(
                                 if *is_error {
@@ -1104,7 +1108,7 @@ impl GigCraftApp {
                                                                         let selected = self.selection
                                                                             .filter(|selection| selection.section == section_index && selection.measure == measure_index && group.contains(&selection.chord))
                                                                             .map(|selection| selection.chord - group.start);
-                                                                        let (clicked, target) = triplet_group_buttons(ui, &measure.chords[group.clone()], selected, &chart_options, scroll_to_selection, |ui, index, response| {
+                                                                        let (clicked, target) = triplet_group_buttons(ui, &measure.chords[group.clone()], selected, &chart_options, &chart_key, scroll_to_selection, |ui, index, response| {
                                                                             chord_drag_target(ui, response, Selection { section: section_index, measure: measure_index, chord: group.start + index }, &mut drop_target);
                                                                         });
                                                                         if target.is_some() {
@@ -1129,6 +1133,7 @@ impl GigCraftApp {
                                                                         self.selection
                                                                             == Some(selection),
                                                                         &chart_options,
+                                                                        &chart_key,
                                                                     );
                                                                     chord_drag_target(ui, &response, selection, &mut drop_target);
                                                                     if scroll_to_selection && self.selection == Some(selection) {
@@ -2086,17 +2091,9 @@ fn show_metadata(ui: &mut egui::Ui, metadata: &mut ChartMetadata) {
             };
         }
 
-        let mut has_key = metadata.preferred_key.is_some();
-        if ui.checkbox(&mut has_key, "Preferred key").changed() {
-            metadata.preferred_key = has_key.then_some(MusicalKey {
-                tonic: PitchClass {
-                    letter: Letter::C,
-                    accidental: Accidental::Natural,
-                },
-                mode: KeyMode::Major,
-            });
-        }
-        if let Some(key) = &mut metadata.preferred_key {
+        ui.label("Key");
+        {
+            let key = &mut metadata.preferred_key;
             egui::ComboBox::from_id_salt("key_letter")
                 .selected_text(format!("{:?}", key.tonic.letter))
                 .show_ui(ui, |ui| {
@@ -2184,6 +2181,15 @@ fn show_metadata(ui: &mut egui::Ui, metadata: &mut ChartMetadata) {
 
 fn show_chart_options(ui: &mut egui::Ui, options: &mut ChartOptions) {
     egui::CollapsingHeader::new("Chart options").show(ui, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Chord display");
+            ui.selectable_value(&mut options.chord_display, ChordDisplay::Degrees, "Numbers");
+            ui.selectable_value(
+                &mut options.chord_display,
+                ChordDisplay::NoteNames,
+                "Note names",
+            );
+        });
         ui.horizontal_wrapped(|ui| {
             ui.label("Page size");
             egui::ComboBox::from_id_salt("page_size")
@@ -2412,6 +2418,7 @@ impl eframe::App for GigCraftApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::PitchClass;
     use poll_promise::Promise;
 
     fn key_event(
@@ -3607,7 +3614,15 @@ mod tests {
 
         let chord = ChartDocument::default().sections[0].measures[0].chords[0].clone();
         click_at(
-            |ui| chord_button(ui, &chord, false, &ChartOptions::default()),
+            |ui| {
+                chord_button(
+                    ui,
+                    &chord,
+                    false,
+                    &ChartOptions::default(),
+                    &MusicalKey::default(),
+                )
+            },
             false,
         );
         click_at(
@@ -3629,7 +3644,14 @@ mod tests {
             };
             let mut rect = egui::Rect::NOTHING;
             let mut output = context.run_ui(Default::default(), |ui| {
-                rect = chord_button(ui, &chord, false, &ChartOptions::default()).rect;
+                rect = chord_button(
+                    ui,
+                    &chord,
+                    false,
+                    &ChartOptions::default(),
+                    &MusicalKey::default(),
+                )
+                .rect;
             });
             let shapes: Vec<_> = output
                 .shapes
@@ -3690,7 +3712,7 @@ mod tests {
             };
             let mut rect = egui::Rect::NOTHING;
             let mut output = context.run_ui(Default::default(), |ui| {
-                rect = chord_button(ui, &chord, false, &options).rect;
+                rect = chord_button(ui, &chord, false, &options, &MusicalKey::default()).rect;
             });
             let part = output.shapes.iter().find_map(|shape| match &shape.shape {
                 egui::Shape::Text(text) if text.galley.job.text == symbol.to_string() => {
@@ -3766,7 +3788,7 @@ mod tests {
                         .mesh_bounds
                         .height()
                 });
-                rect = chord_button(ui, &chord, false, &options).rect;
+                rect = chord_button(ui, &chord, false, &options, &MusicalKey::default()).rect;
             });
             let sign = output.shapes.iter().find_map(|shape| match &shape.shape {
                 egui::Shape::Rect(rect)
@@ -3867,6 +3889,83 @@ mod tests {
     }
 
     #[test]
+    fn chart_display_control_and_key_update_chord_labels() {
+        let context = egui::Context::default();
+        theme::apply(&context);
+        egui_material_icons::initialize(&context);
+        context.style_mut_of(egui::Theme::Dark, |style| style.animation_time = 0.0);
+        let mut options = ChartOptions::default();
+        let mut render_options = |events| {
+            let mut output = context.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        Pos2::ZERO,
+                        Vec2::new(900.0, 900.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| show_chart_options(ui, &mut options),
+            );
+            output.textures_delta.clear();
+            output
+        };
+        let output = render_options(Vec::new());
+        let heading = chart_text_centers(&output, "Chart options")[0];
+        render_options(vec![
+            egui::Event::PointerMoved(heading),
+            egui::Event::PointerButton {
+                pos: heading,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]);
+        render_options(vec![egui::Event::PointerButton {
+            pos: heading,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        let output = render_options(Vec::new());
+        let note_names = chart_text_centers(&output, "Note names")[0];
+        render_options(vec![
+            egui::Event::PointerMoved(note_names),
+            egui::Event::PointerButton {
+                pos: note_names,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]);
+        render_options(vec![egui::Event::PointerButton {
+            pos: note_names,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        drop(render_options);
+        assert_eq!(options.chord_display, ChordDisplay::NoteNames);
+
+        let mut app = app();
+        app.chart.sections[0].measures.truncate(1);
+        if let ChordSymbol::Degree { root, .. } =
+            &mut app.chart.sections[0].measures[0].chords[0].chord
+        {
+            root.degree = Degree::Seven;
+        }
+        app.chart.options = options;
+        app.chart.metadata.preferred_key.tonic.letter = Letter::G;
+        let output = chart_frame(&mut app, &context, Vec::new());
+        assert!(!chart_text_centers(&output, "F").is_empty());
+        assert!(!chart_text_centers(&output, "\u{e262}").is_empty());
+        app.chart.metadata.preferred_key.tonic.letter = Letter::B;
+        app.chart.metadata.preferred_key.tonic.accidental = Accidental::Flat;
+        let output = chart_frame(&mut app, &context, Vec::new());
+        assert!(!chart_text_centers(&output, "A").is_empty());
+    }
+
+    #[test]
     fn chord_markings_are_visible_and_fit_editor_buttons() {
         let context = egui::Context::default();
         theme::apply(&context);
@@ -3881,7 +3980,14 @@ mod tests {
             chord.duration = BeatDuration::new(1, 8).unwrap();
             let mut rect = egui::Rect::NOTHING;
             let mut output = context.run_ui(Default::default(), |ui| {
-                rect = chord_button(ui, &chord, false, &ChartOptions::default()).rect;
+                rect = chord_button(
+                    ui,
+                    &chord,
+                    false,
+                    &ChartOptions::default(),
+                    &MusicalKey::default(),
+                )
+                .rect;
             });
             let mut found = false;
             let mut marking_bottom = 0.0_f32;
@@ -4056,7 +4162,14 @@ mod tests {
         event.duration = BeatDuration::new(1, 3).unwrap();
         let mut rect = egui::Rect::NOTHING;
         let mut output = context.run_ui(Default::default(), |ui| {
-            rect = chord_button(ui, event, false, &ChartOptions::default()).rect;
+            rect = chord_button(
+                ui,
+                event,
+                false,
+                &ChartOptions::default(),
+                &MusicalKey::default(),
+            )
+            .rect;
         });
         let bounds = |label: &str| {
             output
@@ -4111,7 +4224,14 @@ mod tests {
                 chord.marking = marking;
                 let mut rect = egui::Rect::NOTHING;
                 let mut output = context.run_ui(Default::default(), |ui| {
-                    rect = chord_button(ui, &chord, false, &ChartOptions::default()).rect;
+                    rect = chord_button(
+                        ui,
+                        &chord,
+                        false,
+                        &ChartOptions::default(),
+                        &MusicalKey::default(),
+                    )
+                    .rect;
                 });
                 let mut chord_bottom = f32::NEG_INFINITY;
                 let mut note_bounds = egui::Rect::NOTHING;
@@ -4192,6 +4312,7 @@ mod tests {
                         &chords,
                         None,
                         &ChartOptions::default(),
+                        &MusicalKey::default(),
                         false,
                         |_, _, _| {},
                     )
@@ -4684,27 +4805,40 @@ mod tests {
             schema_version: 1,
             ..ChartDocument::default()
         };
-        legacy.metadata.preferred_key.as_mut().unwrap().tonic.letter = Letter::A;
-        legacy.metadata.preferred_key.as_mut().unwrap().mode = KeyMode::Minor;
+        legacy.metadata.preferred_key.tonic.letter = Letter::A;
+        legacy.metadata.preferred_key.mode = KeyMode::Minor;
         app.pending = Some(PendingFile::Open(Promise::from_ready(Ok(
             FileResult::Opened(legacy.to_json().unwrap()),
         ))));
         app.finish_file_operation();
         assert!(app.is_dirty());
-        assert_eq!(
-            app.chart.metadata.preferred_key.unwrap().tonic.letter,
-            Letter::C
-        );
+        assert_eq!(app.chart.metadata.preferred_key.tonic.letter, Letter::C);
+    }
+
+    #[test]
+    fn opening_a_keyless_older_chart_defaults_to_c_and_is_unsaved() {
+        let mut value = serde_json::to_value(ChartDocument::default()).unwrap();
+        value["schema_version"] = serde_json::json!(7);
+        value["metadata"]["preferred_key"] = serde_json::Value::Null;
+        value["options"]
+            .as_object_mut()
+            .unwrap()
+            .remove("chord_display");
+        let mut app = app();
+        app.pending = Some(PendingFile::Open(Promise::from_ready(Ok(
+            FileResult::Opened(value.to_string()),
+        ))));
+        app.finish_file_operation();
+        assert!(app.is_dirty());
+        assert_eq!(app.chart.metadata.preferred_key, MusicalKey::default());
+        assert_eq!(app.chart.options.chord_display, ChordDisplay::Degrees);
     }
 
     #[test]
     fn metadata_editor_keeps_optional_values_and_accepts_composer_input() {
         let context = egui::Context::default();
         theme::apply(&context);
-        let mut metadata = ChartMetadata {
-            preferred_key: None,
-            ..ChartMetadata::default()
-        };
+        let mut metadata = ChartMetadata::default();
         let before = metadata.clone();
         let mut output = context.run_ui(Default::default(), |ui| {
             show_metadata(ui, &mut metadata);
@@ -4722,7 +4856,7 @@ mod tests {
         );
         output.textures_delta.clear();
         assert_eq!(metadata.composer.as_deref(), Some("Composer"));
-        assert!(metadata.preferred_key.is_none());
+        assert_eq!(metadata.preferred_key, MusicalKey::default());
         assert!(metadata.tempo.is_none());
     }
 
@@ -4731,13 +4865,13 @@ mod tests {
         let mut chart = ChartDocument::default();
         let original = chart.sections[0].measures[0].chords[0].duration;
         chart.metadata.composer = Some("Composer".to_owned());
-        chart.metadata.preferred_key = Some(MusicalKey {
+        chart.metadata.preferred_key = MusicalKey {
             tonic: PitchClass {
                 letter: Letter::B,
                 accidental: Accidental::Flat,
             },
             mode: KeyMode::Major,
-        });
+        };
         chart.metadata.time_signature = crate::model::TimeSignature {
             numerator: 6,
             denominator: 8,

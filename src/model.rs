@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-pub const CURRENT_SCHEMA_VERSION: u16 = 7;
+pub const CURRENT_SCHEMA_VERSION: u16 = 8;
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -48,14 +48,12 @@ impl Default for ChartDocument {
 impl ChartDocument {
     pub fn from_json(json: &str) -> Result<Self, ChartFileError> {
         let mut chart: Self = serde_json::from_str(json)?;
-        if chart.schema_version == 1
-            && let Some(key) = &mut chart.metadata.preferred_key
-            && key.mode == KeyMode::Minor
-        {
+        if chart.schema_version == 1 && chart.metadata.preferred_key.mode == KeyMode::Minor {
+            let key = &mut chart.metadata.preferred_key;
             key.tonic = key.tonic.relative_major();
             key.mode = KeyMode::Major;
         }
-        if (1..=6).contains(&chart.schema_version) {
+        if (1..=7).contains(&chart.schema_version) {
             chart.schema_version = CURRENT_SCHEMA_VERSION;
         }
         let issues = chart.validate();
@@ -89,12 +87,7 @@ impl ChartDocument {
                 "chart title cannot be empty",
             ));
         }
-        if self
-            .metadata
-            .preferred_key
-            .as_ref()
-            .is_some_and(|key| key.mode != KeyMode::Major)
-        {
+        if self.metadata.preferred_key.mode != KeyMode::Major {
             issues.push(ValidationIssue::new(
                 "metadata.preferred_key",
                 "only major keys are supported",
@@ -302,6 +295,7 @@ impl ChartDocument {
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ChartOptions {
+    pub chord_display: ChordDisplay,
     pub section_dividers: bool,
     pub measure_barlines: bool,
     pub major_seventh: SymbolStyle,
@@ -325,6 +319,7 @@ pub struct ChartOptions {
 impl Default for ChartOptions {
     fn default() -> Self {
         Self {
+            chord_display: ChordDisplay::Degrees,
             section_dividers: false,
             measure_barlines: false,
             major_seventh: SymbolStyle::Letters,
@@ -345,6 +340,14 @@ impl Default for ChartOptions {
             scale_percent: 100,
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChordDisplay {
+    #[default]
+    Degrees,
+    NoteNames,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -386,7 +389,8 @@ pub enum SymbolStyle {
 pub struct ChartMetadata {
     pub title: String,
     pub composer: Option<String>,
-    pub preferred_key: Option<MusicalKey>,
+    #[serde(default, deserialize_with = "deserialize_key")]
+    pub preferred_key: MusicalKey,
     pub time_signature: TimeSignature,
     pub tempo: Option<Tempo>,
 }
@@ -396,13 +400,7 @@ impl Default for ChartMetadata {
         Self {
             title: "Untitled chart".to_owned(),
             composer: None,
-            preferred_key: Some(MusicalKey {
-                tonic: PitchClass {
-                    letter: Letter::C,
-                    accidental: Accidental::Natural,
-                },
-                mode: KeyMode::Major,
-            }),
+            preferred_key: MusicalKey::default(),
             time_signature: TimeSignature {
                 numerator: 4,
                 denominator: 4,
@@ -452,6 +450,25 @@ pub enum NoteValue {
 pub struct MusicalKey {
     pub tonic: PitchClass,
     pub mode: KeyMode,
+}
+
+impl Default for MusicalKey {
+    fn default() -> Self {
+        Self {
+            tonic: PitchClass {
+                letter: Letter::C,
+                accidental: Accidental::Natural,
+            },
+            mode: KeyMode::Major,
+        }
+    }
+}
+
+fn deserialize_key<'de, D>(deserializer: D) -> Result<MusicalKey, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<MusicalKey>::deserialize(deserializer)?.unwrap_or_default())
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -691,6 +708,21 @@ impl ChordSymbol {
     }
 
     pub fn to_nashville_text_with_options(&self, options: &ChartOptions) -> String {
+        self.format_with(options, |degree| degree.to_string())
+    }
+
+    pub fn to_display_text(&self, options: &ChartOptions, key: &MusicalKey) -> String {
+        self.format_with(options, |degree| match options.chord_display {
+            ChordDisplay::Degrees => degree.to_string(),
+            ChordDisplay::NoteNames => degree.note_name(key),
+        })
+    }
+
+    fn format_with(
+        &self,
+        options: &ChartOptions,
+        format_degree: impl Fn(&ScaleDegree) -> String,
+    ) -> String {
         match self {
             Self::NoChord => "N.C.".to_owned(),
             Self::Degree {
@@ -698,11 +730,11 @@ impl ChordSymbol {
                 quality,
                 bass,
             } => {
-                let mut text = root.to_string();
+                let mut text = format_degree(root);
                 text.push_str(quality.suffix(options));
                 if let Some(bass) = bass {
                     text.push('/');
-                    text.push_str(&bass.to_string());
+                    text.push_str(&format_degree(bass));
                 }
                 text
             }
@@ -870,6 +902,57 @@ impl ScaleDegree {
     pub const fn new(degree: Degree, accidental: Accidental) -> Self {
         Self { degree, accidental }
     }
+
+    pub(crate) fn note_components(self, key: &MusicalKey) -> (Letter, i8) {
+        let letters = [
+            Letter::C,
+            Letter::D,
+            Letter::E,
+            Letter::F,
+            Letter::G,
+            Letter::A,
+            Letter::B,
+        ];
+        let pitches = [0_i8, 2, 4, 5, 7, 9, 11];
+        let intervals = match key.mode {
+            KeyMode::Major => [0_i8, 2, 4, 5, 7, 9, 11],
+            KeyMode::Minor => [0_i8, 2, 3, 5, 7, 8, 10],
+        };
+        let tonic = letters
+            .iter()
+            .position(|letter| *letter == key.tonic.letter)
+            .expect("known letter");
+        let degree = match self.degree {
+            Degree::One => 0,
+            Degree::Two => 1,
+            Degree::Three => 2,
+            Degree::Four => 3,
+            Degree::Five => 4,
+            Degree::Six => 5,
+            Degree::Seven => 6,
+        };
+        let offset = |accidental| match accidental {
+            Accidental::Flat => -1,
+            Accidental::Natural => 0,
+            Accidental::Sharp => 1,
+        };
+        let index = (tonic + degree) % letters.len();
+        let pitch = pitches[tonic]
+            + offset(key.tonic.accidental)
+            + intervals[degree]
+            + offset(self.accidental);
+        let alteration = (pitch - pitches[index] + 6).rem_euclid(12) - 6;
+        (letters[index], alteration)
+    }
+
+    pub fn note_name(self, key: &MusicalKey) -> String {
+        let (letter, alteration) = self.note_components(key);
+        let accidental = if alteration < 0 { "b" } else { "#" };
+        format!(
+            "{letter:?}{}",
+            accidental.repeat(usize::from(alteration.unsigned_abs()))
+        )
+    }
 }
 
 impl std::fmt::Display for ScaleDegree {
@@ -1031,7 +1114,7 @@ mod tests {
         let restored = ChartDocument::from_json(&json).unwrap();
 
         assert_eq!(restored, chart);
-        assert!(json.contains(r#""schema_version": 7"#));
+        assert!(json.contains(&format!(r#""schema_version": {CURRENT_SCHEMA_VERSION}"#)));
     }
 
     #[test]
@@ -1227,6 +1310,142 @@ mod tests {
     }
 
     #[test]
+    fn note_names_follow_key_spelling_and_degree_accidentals() {
+        for (letter, key_accidental, degree, accidental, expected) in [
+            (
+                Letter::C,
+                Accidental::Natural,
+                Degree::Seven,
+                Accidental::Natural,
+                "B",
+            ),
+            (
+                Letter::C,
+                Accidental::Natural,
+                Degree::Seven,
+                Accidental::Flat,
+                "Bb",
+            ),
+            (
+                Letter::C,
+                Accidental::Natural,
+                Degree::Four,
+                Accidental::Sharp,
+                "F#",
+            ),
+            (
+                Letter::G,
+                Accidental::Natural,
+                Degree::Seven,
+                Accidental::Natural,
+                "F#",
+            ),
+            (
+                Letter::B,
+                Accidental::Flat,
+                Degree::Three,
+                Accidental::Natural,
+                "D",
+            ),
+            (
+                Letter::B,
+                Accidental::Flat,
+                Degree::Three,
+                Accidental::Flat,
+                "Db",
+            ),
+            (
+                Letter::B,
+                Accidental::Flat,
+                Degree::Four,
+                Accidental::Sharp,
+                "E",
+            ),
+            (
+                Letter::F,
+                Accidental::Sharp,
+                Degree::Seven,
+                Accidental::Sharp,
+                "E##",
+            ),
+            (
+                Letter::C,
+                Accidental::Flat,
+                Degree::Four,
+                Accidental::Flat,
+                "Fbb",
+            ),
+            (
+                Letter::E,
+                Accidental::Sharp,
+                Degree::Three,
+                Accidental::Sharp,
+                "G###",
+            ),
+        ] {
+            let key = MusicalKey {
+                tonic: PitchClass {
+                    letter,
+                    accidental: key_accidental,
+                },
+                mode: KeyMode::Major,
+            };
+            assert_eq!(
+                ScaleDegree::new(degree, accidental).note_name(&key),
+                expected
+            );
+        }
+
+        let chord = ChordSymbol::Degree {
+            root: ScaleDegree::new(Degree::Four, Accidental::Sharp),
+            quality: ChordQuality::Minor7,
+            bass: Some(ScaleDegree::new(Degree::Seven, Accidental::Flat)),
+        };
+        let options = ChartOptions {
+            chord_display: ChordDisplay::NoteNames,
+            ..ChartOptions::default()
+        };
+        assert_eq!(
+            chord.to_display_text(&options, &MusicalKey::default()),
+            "F#-7/Bb"
+        );
+        assert_eq!(
+            ChordSymbol::NoChord.to_display_text(&options, &MusicalKey::default()),
+            "N.C."
+        );
+        assert_eq!(chord.to_nashville_text_with_options(&options), "#4-7/b7");
+    }
+
+    #[test]
+    fn keyless_older_charts_default_to_c_and_number_display() {
+        for omit_key in [false, true] {
+            let mut json = serde_json::to_value(ChartDocument::default()).unwrap();
+            json["schema_version"] = serde_json::json!(7);
+            json["options"]
+                .as_object_mut()
+                .unwrap()
+                .remove("chord_display");
+            if omit_key {
+                json["metadata"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("preferred_key");
+            } else {
+                json["metadata"]["preferred_key"] = serde_json::Value::Null;
+            }
+            let chart = ChartDocument::from_json(&json.to_string()).unwrap();
+            assert_eq!(chart, ChartDocument::default());
+        }
+        let mut chart = ChartDocument::default();
+        chart.options.chord_display = ChordDisplay::NoteNames;
+        chart.metadata.preferred_key.tonic.accidental = Accidental::Sharp;
+        assert_eq!(
+            ChartDocument::from_json(&chart.to_json().unwrap()).unwrap(),
+            chart
+        );
+    }
+
+    #[test]
     fn legacy_minor_keys_convert_to_relative_major_without_changing_chords() {
         for (letter, accidental, expected_letter, expected_accidental) in [
             (
@@ -1243,10 +1462,10 @@ mod tests {
                 schema_version: 1,
                 ..ChartDocument::default()
             };
-            original.metadata.preferred_key = Some(MusicalKey {
+            original.metadata.preferred_key = MusicalKey {
                 tonic: PitchClass { letter, accidental },
                 mode: KeyMode::Minor,
-            });
+            };
             let mut json = serde_json::to_value(&original).unwrap();
             json.as_object_mut().unwrap().remove("options");
             let measure = json["sections"][0]["measures"][0].as_object_mut().unwrap();
@@ -1262,7 +1481,7 @@ mod tests {
             let upgraded = ChartDocument::from_json(&json.to_string()).unwrap();
             assert_eq!(upgraded.schema_version, CURRENT_SCHEMA_VERSION);
             assert_eq!(
-                upgraded.metadata.preferred_key.unwrap(),
+                upgraded.metadata.preferred_key,
                 MusicalKey {
                     tonic: PitchClass {
                         letter: expected_letter,

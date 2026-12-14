@@ -5,6 +5,7 @@ edition = "2024"
 
 [dependencies]
 eframe = { version = "0.36", default-features = false, features = ["accesskit", "default_fonts", "glow", "persistence", "wayland", "x11"] }
+egui_material_icons = "0.8"
 log = "0.4"
 poll-promise = { version = "0.3", features = ["web"] }
 resvg = { version = "0.45", default-features = false, features = ["text"] }
