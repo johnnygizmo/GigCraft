@@ -40,7 +40,6 @@ Continuation checklist distilled from [DEVELOPMENT_PLAN.md](./DEVELOPMENT_PLAN.m
 - [x] Add selected-chord number, accidental cycling, and delete shortcuts with text-entry precedence.
 - [x] Provide dotted and triplet note-value modifiers with exact duration calculation.
 - [x] Automatically group consecutive triplets in threes within a measure in the editor and score.
-- [ ] Add keyboard entry mode with the agreed chord/duration shortcuts.
 - [x] Add multiline callout notes to sections, measures, and chords, with placement and box options.
 - [x] Add mutually exclusive choke, push, and hold chord markings.
 - [x] Allow selected measures to be removed and warn when ending markers need repair.
@@ -64,10 +63,8 @@ Continuation checklist distilled from [DEVELOPMENT_PLAN.md](./DEVELOPMENT_PLAN.m
 
 - [x] Export SVG, including multi-page output.
 - [x] Export PDF, including multi-page output.
-- [ ] Export PNG.
 - [x] Keep preview and SVG/PDF export on the shared chart layout, with page sizing and margins.
 - [x] Show import/export errors and protect unsaved edits from replacement/desktop-window closure.
-- [ ] Complete keyboard-accessibility checks.
 - [ ] Build native release packages and a deployable WASM web build; document known platform differences.
 - [ ] Run regression checks for file compatibility, rendering snapshots, and exported output.
 - [ ] Meet the release criteria: both targets reliably open/save charts and produce verified exports from the same chart.
@@ -76,9 +73,8 @@ Continuation checklist distilled from [DEVELOPMENT_PLAN.md](./DEVELOPMENT_PLAN.m
 
 - [x] Chart metadata, sections, measures, and chords.
 - [ ] All notation marks cataloged from the supplied examples.
-- [ ] Number/chord-name display toggle.
+- [x] Number/chord-name display toggle.
 - [x] Mouse chord entry.
-- [ ] Keyboard chord entry.
 - [x] Explicit chord durations with entry defaults.
 - [x] Callout notes.
 - [x] Versioned JSON open/save.

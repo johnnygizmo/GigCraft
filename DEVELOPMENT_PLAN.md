@@ -24,7 +24,6 @@ Before implementing the editor, agree on:
 
 - Inventory and define every notation mark visible in the supplied examples, including any marks whose meaning is unclear. Treat that inventory as MVP scope.
 - Specify chord spelling (scale degree, sharp/flat, quality, slash/over chord, inversion, no-chord) and define measure capacity from the time signature. Store explicit beats/subdivisions per chord, with agreed sensible defaults during entry.
-- Define context-sensitive shortcut precedence for conflicting keys (including `T` and `D`) and test modifier/browser/OS interactions.
 - Specify how repeats, alternate endings, repeat counts, tempo changes, cues, slash rhythms, and other inventoried marks fit the chart model.
 - Use explicit file download/upload plus browser autosave; decide autosave timing, recovery behavior, and whether the user can clear browser-stored charts.
 - Define SVG/PDF/PNG page sizing, margins, and line-break behavior. JPG and print are not first-release requirements unless later requested.

@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-pub const CURRENT_SCHEMA_VERSION: u16 = 9;
+pub const CURRENT_SCHEMA_VERSION: u16 = 10;
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -9,6 +9,8 @@ pub struct ChartDocument {
     pub metadata: ChartMetadata,
     #[serde(default)]
     pub options: ChartOptions,
+    #[serde(default)]
+    pub page_svgs: Vec<PageSvg>,
     pub sections: Vec<Section>,
 }
 
@@ -20,6 +22,7 @@ impl Default for ChartDocument {
             schema_version: CURRENT_SCHEMA_VERSION,
             metadata: ChartMetadata::default(),
             options: ChartOptions::default(),
+            page_svgs: Vec::new(),
             sections: vec![Section {
                 name: "Verse".to_owned(),
                 abbreviation: Some("V".to_owned()),
@@ -53,7 +56,7 @@ impl ChartDocument {
             key.tonic = key.tonic.relative_major();
             key.mode = KeyMode::Major;
         }
-        if (1..=8).contains(&chart.schema_version) {
+        if (1..=9).contains(&chart.schema_version) {
             chart.schema_version = CURRENT_SCHEMA_VERSION;
         }
         let issues = chart.validate();
@@ -134,6 +137,24 @@ impl ChartDocument {
                 issues.push(ValidationIssue::new(
                     "options.scale_percent",
                     "scale must be between 10 and 200 percent",
+                ));
+            }
+        }
+
+        for (index, item) in self.page_svgs.iter().enumerate() {
+            let path = format!("page_svgs[{index}]");
+            validate_svg_source(&item.source, &path, &mut issues);
+            if item.page == 0 {
+                issues.push(ValidationIssue::new(&path, "page numbers start at one"));
+            }
+            if !(0.0..=100.0).contains(&item.x_percent)
+                || !(0.0..=100.0).contains(&item.y_percent)
+                || !(0.1..=100.0).contains(&item.width_percent)
+                || !(0.1..=100.0).contains(&item.height_percent)
+            {
+                issues.push(ValidationIssue::new(
+                    &path,
+                    "page SVG positions must be 0–100% and sizes 0.1–100%",
                 ));
             }
         }
@@ -666,6 +687,14 @@ pub struct Callout {
     pub text: String,
     pub placement: CalloutPlacement,
     pub boxed: bool,
+    #[serde(default)]
+    pub svg: Option<CalloutSvg>,
+    #[serde(default)]
+    pub svg_enabled: bool,
+    #[serde(default)]
+    pub x_offset: i16,
+    #[serde(default)]
+    pub y_offset: i16,
 }
 
 impl Default for Callout {
@@ -674,6 +703,52 @@ impl Default for Callout {
             text: String::new(),
             placement: CalloutPlacement::Above,
             boxed: true,
+            svg: None,
+            svg_enabled: false,
+            x_offset: 0,
+            y_offset: 0,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CalloutSvg {
+    pub source: String,
+    pub width: u16,
+    pub height: u16,
+}
+
+impl Default for CalloutSvg {
+    fn default() -> Self {
+        Self {
+            source: String::new(),
+            width: 80,
+            height: 40,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PageSvg {
+    pub source: String,
+    pub page: u16,
+    pub x_percent: f32,
+    pub y_percent: f32,
+    pub width_percent: f32,
+    pub height_percent: f32,
+}
+
+impl Default for PageSvg {
+    fn default() -> Self {
+        Self {
+            source: String::new(),
+            page: 1,
+            x_percent: 10.0,
+            y_percent: 10.0,
+            width_percent: 10.0,
+            height_percent: 10.0,
         }
     }
 }
@@ -686,11 +761,28 @@ pub enum CalloutPlacement {
 }
 
 fn validate_callout(callout: &Option<Callout>, path: String, issues: &mut Vec<ValidationIssue>) {
-    if callout
-        .as_ref()
-        .is_some_and(|callout| callout.text.trim().is_empty())
-    {
-        issues.push(ValidationIssue::new(path, "callout text cannot be empty"));
+    if let Some(callout) = callout {
+        if callout.svg_enabled {
+            let Some(svg) = &callout.svg else {
+                issues.push(ValidationIssue::new(path, "SVG callout is missing its content"));
+                return;
+            };
+            validate_svg_source(&svg.source, &path, issues);
+            if !(1..=1000).contains(&svg.width) || !(1..=1000).contains(&svg.height) {
+                issues.push(ValidationIssue::new(
+                    &path,
+                    "SVG size must be between 1 and 1000 units",
+                ));
+            }
+        } else if callout.text.trim().is_empty() {
+            issues.push(ValidationIssue::new(path, "callout text cannot be empty"));
+        }
+    }
+}
+
+fn validate_svg_source(source: &str, path: &str, issues: &mut Vec<ValidationIssue>) {
+    if let Err(error) = crate::svg::snippet(source) {
+        issues.push(ValidationIssue::new(path, error));
     }
 }
 
@@ -1647,6 +1739,7 @@ mod tests {
             text: "Play softly\nthen build".to_owned(),
             placement: CalloutPlacement::Below,
             boxed: false,
+            ..Callout::default()
         };
         chart.sections[0].callout = Some(callout.clone());
         chart.sections[0].measures[0].callout = Some(callout.clone());
@@ -1665,6 +1758,62 @@ mod tests {
                 .validate()
                 .iter()
                 .any(|issue| issue.path.ends_with("chords[0].callout"))
+        );
+    }
+
+    #[test]
+    fn svg_items_round_trip_migrate_and_validate() {
+        let mut old = serde_json::to_value(ChartDocument::default()).unwrap();
+        old["schema_version"] = 9.into();
+        old.as_object_mut().unwrap().remove("page_svgs");
+        old["sections"][0]["callout"] = serde_json::json!({
+            "text": "cue", "placement": "above", "boxed": true
+        });
+        let mut chart = ChartDocument::from_json(&old.to_string()).unwrap();
+        assert_eq!(chart.sections[0].callout.as_ref().unwrap().x_offset, 0);
+        chart.sections[0].callout = Some(Callout {
+            svg: Some(CalloutSvg {
+                source: "<path d=\"M0 0 L100 100\"/>".into(),
+                ..CalloutSvg::default()
+            }),
+            svg_enabled: true,
+            x_offset: -12,
+            y_offset: 7,
+            ..Callout::default()
+        });
+        chart.page_svgs.push(PageSvg {
+            source: "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 10 10\"><circle cx=\"5\" cy=\"5\" r=\"5\"/></svg>".into(),
+            x_percent: 12.5,
+            ..PageSvg::default()
+        });
+        assert!(chart.validate().is_empty());
+        assert_eq!(
+            ChartDocument::from_json(&chart.to_json().unwrap()).unwrap(),
+            chart
+        );
+        chart.page_svgs[0].source = "<path".into();
+        chart.sections[0]
+            .callout
+            .as_mut()
+            .unwrap()
+            .svg
+            .as_mut()
+            .unwrap()
+            .width = 0;
+        let issues = chart.validate();
+        assert!(issues.iter().any(|issue| issue.path == "page_svgs[0]"));
+        assert!(
+            issues
+                .iter()
+                .any(|issue| issue.path == "sections[0].callout")
+        );
+        chart.page_svgs[0].source =
+            "<image href=\"file:///secret.png\" width=\"10\" height=\"10\"/>".into();
+        assert!(
+            chart
+                .validate()
+                .iter()
+                .any(|issue| issue.message.contains("cannot reference images"))
         );
     }
     #[test]

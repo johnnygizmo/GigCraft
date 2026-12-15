@@ -8,10 +8,10 @@ use eframe::egui::{
 use crate::{
     file_io::{self, FileOperation, FileResult},
     model::{
-        Accidental, BeatDuration, Callout, CalloutPlacement, ChartDocument, ChartMetadata,
-        ChartOptions, ChordDisplay, ChordEvent, ChordMarking, ChordQuality, ChordSymbol, Degree,
-        HeadingPlacement, KeyMode, Letter, Measure, MusicalKey, NoteValue, PageSize, ScaleDegree,
-        SymbolStyle, Tempo,
+        Accidental, BeatDuration, Callout, CalloutPlacement, CalloutSvg, ChartDocument,
+        ChartMetadata, ChartOptions, ChordDisplay, ChordEvent, ChordMarking, ChordQuality,
+        ChordSymbol, Degree, HeadingPlacement, KeyMode, Letter, Measure, MusicalKey, NoteValue,
+        PageSize, PageSvg, ScaleDegree, SymbolStyle, Tempo,
     },
     notation::{
         AUGMENTATION_DOT_GAP_EM, ChordPartKind, DURATION_PRESETS, DurationModifier, DurationPreset,
@@ -522,7 +522,14 @@ fn paint_chord_button(
         )
     });
     let callout = chord.callout.as_ref().map_or_else(String::new, |callout| {
-        format!("\nCallout: {}", callout.text)
+        format!(
+            "\nCallout: {}",
+            if callout.svg_enabled {
+                "SVG"
+            } else {
+                &callout.text
+            }
+        )
     });
     response.on_hover_text(format!(
         "Edit or drag {text} · duration {}/{} quarter-note beats{callout}",
@@ -1123,7 +1130,7 @@ impl GigCraftApp {
                                                                 ui.label(
                                                                     RichText::new(format!(
                                                                         "Callout: {}",
-                                                                        callout.text
+                                                                        if callout.svg_enabled { "SVG" } else { &callout.text }
                                                                     ))
                                                                     .small()
                                                                     .color(theme::PAPER_INK),
@@ -1383,7 +1390,12 @@ impl GigCraftApp {
                         ControlsTab::Chord => self.show_chord_editor(ui),
                         ControlsTab::Measure => self.show_measure_editor(ui),
                         ControlsTab::Options => {
-                            show_chart_options(ui, &mut self.chart.options, &mut self.options_tab);
+                            show_chart_options(
+                                ui,
+                                &mut self.chart.options,
+                                &mut self.chart.page_svgs,
+                                &mut self.options_tab,
+                            );
                         }
                     });
             });
@@ -2196,15 +2208,45 @@ fn callout_editor(ui: &mut egui::Ui, label: &str, callout: &mut Option<Callout>)
             *callout = enabled.then(Callout::default);
         }
         if let Some(callout) = callout {
-            ui.add(
-                egui::TextEdit::multiline(&mut callout.text)
-                    .desired_rows(2)
-                    .desired_width(ui.available_width()),
-            );
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut callout.svg_enabled, false, "Text");
+                ui.selectable_value(&mut callout.svg_enabled, true, "SVG");
+            });
+            if callout.svg_enabled {
+                let svg = callout.svg.get_or_insert_with(CalloutSvg::default);
+                ui.label("SVG markup");
+                ui.add(
+                    egui::TextEdit::multiline(&mut svg.source)
+                        .desired_rows(3)
+                        .desired_width(ui.available_width()),
+                );
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Width");
+                    ui.add(egui::DragValue::new(&mut svg.width).range(1..=1000));
+                    ui.label("Height");
+                    ui.add(egui::DragValue::new(&mut svg.height).range(1..=1000));
+                    ui.label("SVG units");
+                });
+            } else {
+                ui.add(
+                    egui::TextEdit::multiline(&mut callout.text)
+                        .desired_rows(2)
+                        .desired_width(ui.available_width()),
+                );
+            }
             ui.horizontal_wrapped(|ui| {
                 ui.selectable_value(&mut callout.placement, CalloutPlacement::Above, "Above");
                 ui.selectable_value(&mut callout.placement, CalloutPlacement::Below, "Below");
-                ui.checkbox(&mut callout.boxed, "Boxed");
+                if !callout.svg_enabled {
+                    ui.checkbox(&mut callout.boxed, "Boxed");
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.label("X offset");
+                ui.add(egui::DragValue::new(&mut callout.x_offset));
+                ui.label("Y offset");
+                ui.add(egui::DragValue::new(&mut callout.y_offset));
+                ui.label("SVG units");
             });
         }
     });
@@ -2318,7 +2360,12 @@ fn show_metadata(ui: &mut egui::Ui, metadata: &mut ChartMetadata) {
     });
 }
 
-fn show_chart_options(ui: &mut egui::Ui, options: &mut ChartOptions, tab: &mut OptionsTab) {
+fn show_chart_options(
+    ui: &mut egui::Ui,
+    options: &mut ChartOptions,
+    page_svgs: &mut Vec<PageSvg>,
+    tab: &mut OptionsTab,
+) {
     ui.label(
         RichText::new("CHART OPTIONS")
             .small()
@@ -2403,6 +2450,69 @@ fn show_chart_options(ui: &mut egui::Ui, options: &mut ChartOptions, tab: &mut O
                     );
                 });
             });
+            ui.separator();
+            ui.label("Page SVGs");
+            ui.label("Position and size are percentages of the page.");
+            let mut remove = None;
+            for (index, item) in page_svgs.iter_mut().enumerate() {
+                ui.push_id(("page_svg", index), |ui| {
+                    ui.separator();
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(format!("SVG {}", index + 1));
+                        if ui.button("Remove").clicked() {
+                            remove = Some(index);
+                        }
+                    });
+                    ui.label("SVG markup");
+                    ui.add(
+                        egui::TextEdit::multiline(&mut item.source)
+                            .desired_rows(3)
+                            .desired_width(ui.available_width()),
+                    );
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("Page");
+                        ui.add(egui::DragValue::new(&mut item.page).range(1..=u16::MAX));
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("X");
+                        ui.add(
+                            egui::DragValue::new(&mut item.x_percent)
+                                .range(0.0..=100.0)
+                                .speed(0.1)
+                                .suffix("%"),
+                        );
+                        ui.label("Y");
+                        ui.add(
+                            egui::DragValue::new(&mut item.y_percent)
+                                .range(0.0..=100.0)
+                                .speed(0.1)
+                                .suffix("%"),
+                        );
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("Width");
+                        ui.add(
+                            egui::DragValue::new(&mut item.width_percent)
+                                .range(0.1..=100.0)
+                                .speed(0.1)
+                                .suffix("%"),
+                        );
+                        ui.label("Height");
+                        ui.add(
+                            egui::DragValue::new(&mut item.height_percent)
+                                .range(0.1..=100.0)
+                                .speed(0.1)
+                                .suffix("%"),
+                        );
+                    });
+                });
+            }
+            if let Some(index) = remove {
+                page_svgs.remove(index);
+            }
+            if ui.button("+ Add page SVG").clicked() {
+                page_svgs.push(PageSvg::default());
+            }
         }
         OptionsTab::Spacing => {
             ui.label("Section heading");
@@ -3644,6 +3754,72 @@ mod tests {
     }
 
     #[test]
+    fn callout_type_switch_preserves_both_contents() {
+        fn render(
+            context: &egui::Context,
+            callout: &mut Option<Callout>,
+            events: Vec<egui::Event>,
+        ) -> egui::FullOutput {
+            let mut output = context.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        Pos2::ZERO,
+                        Vec2::new(500.0, 500.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| callout_editor(ui, "Chord callout", callout),
+            );
+            output.textures_delta.clear();
+            output
+        }
+        fn click(context: &egui::Context, callout: &mut Option<Callout>, label: &str) {
+            let output = render(context, callout, Vec::new());
+            let pos = chart_text_centers(&output, label)[0];
+            render(
+                context,
+                callout,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+            render(
+                context,
+                callout,
+                vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+        }
+        let context = egui::Context::default();
+        let mut callout = Some(Callout {
+            text: "cue".into(),
+            ..Callout::default()
+        });
+        click(&context, &mut callout, "SVG");
+        let item = callout.as_mut().unwrap();
+        assert!(item.svg_enabled);
+        item.svg.as_mut().unwrap().source = "<rect width=\"50\" height=\"50\"/>".into();
+        click(&context, &mut callout, "Text");
+        assert_eq!(callout.as_ref().unwrap().text, "cue");
+        click(&context, &mut callout, "SVG");
+        assert_eq!(
+            callout.unwrap().svg.unwrap().source,
+            "<rect width=\"50\" height=\"50\"/>"
+        );
+    }
+
+    #[test]
     fn controls_tabs_fit_and_preserve_options_at_minimum_width() {
         fn render(
             app: &mut GigCraftApp,
@@ -3664,6 +3840,7 @@ mod tests {
             output.textures_delta.clear();
             output
         }
+
         fn click(app: &mut GigCraftApp, context: &egui::Context, label: &str) {
             let output = render(app, context, Vec::new());
             let position = chart_text_centers(&output, label)[0];
@@ -3736,6 +3913,10 @@ mod tests {
         let previous = app.chart.options.allow_multiple_pages;
         click(&mut app, &context, "Allow additional pages");
         assert_ne!(app.chart.options.allow_multiple_pages, previous);
+        click(&mut app, &context, "+ Add page SVG");
+        assert_eq!(app.chart.page_svgs.len(), 1);
+        click(&mut app, &context, "Remove");
+        assert!(app.chart.page_svgs.is_empty());
         click(&mut app, &context, "Spacing");
         assert_eq!(app.options_tab, OptionsTab::Spacing);
         let output = render(&mut app, &context, Vec::new());
@@ -4301,6 +4482,7 @@ mod tests {
             ..ChartOptions::default()
         };
         let mut tab = OptionsTab::Notation;
+        let mut page_svgs = Vec::new();
         let mut render = |events| {
             let mut output = context.run_ui(
                 egui::RawInput {
@@ -4311,7 +4493,7 @@ mod tests {
                     events,
                     ..Default::default()
                 },
-                |ui| show_chart_options(ui, &mut options, &mut tab),
+                |ui| show_chart_options(ui, &mut options, &mut page_svgs, &mut tab),
             );
             output.textures_delta.clear();
             output
@@ -4335,6 +4517,7 @@ mod tests {
         context.style_mut_of(egui::Theme::Dark, |style| style.animation_time = 0.0);
         let mut options = ChartOptions::default();
         let mut tab = OptionsTab::Notation;
+        let mut page_svgs = Vec::new();
         let mut render_options = |events| {
             let mut output = context.run_ui(
                 egui::RawInput {
@@ -4345,7 +4528,7 @@ mod tests {
                     events,
                     ..Default::default()
                 },
-                |ui| show_chart_options(ui, &mut options, &mut tab),
+                |ui| show_chart_options(ui, &mut options, &mut page_svgs, &mut tab),
             );
             output.textures_delta.clear();
             output

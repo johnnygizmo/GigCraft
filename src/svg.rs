@@ -31,6 +31,65 @@ pub(crate) fn parse(svg: &str) -> Result<resvg::usvg::Tree, String> {
         .map_err(|error| format!("Could not parse rendered SVG: {error}"))
 }
 
+pub(crate) fn snippet(source: &str) -> Result<String, String> {
+    let source = source.trim();
+    if source.is_empty() {
+        return Err("SVG cannot be empty".into());
+    }
+    let wrapped;
+    let svg = if source.starts_with("<svg") || source.starts_with("<?xml") {
+        source
+    } else {
+        wrapped = format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\">{source}</svg>"
+        );
+        &wrapped
+    };
+    let mut options = resvg::usvg::Options::default();
+    let has_image = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let external = has_image.clone();
+    options.image_href_resolver.resolve_string = Box::new(move |_, _| {
+        external.store(true, std::sync::atomic::Ordering::Relaxed);
+        None
+    });
+    let embedded = has_image.clone();
+    options.image_href_resolver.resolve_data = Box::new(move |_, _, _| {
+        embedded.store(true, std::sync::atomic::Ordering::Relaxed);
+        None
+    });
+    let fonts = eframe::egui::FontDefinitions::default();
+    let font = fonts
+        .font_data
+        .get("Ubuntu-Light")
+        .ok_or("Built-in score font is unavailable")?;
+    options.fontdb_mut().load_font_data(font.font.to_vec());
+    options.fontdb_mut().set_sans_serif_family("Ubuntu");
+    let tree = resvg::usvg::Tree::from_data(svg.as_bytes(), &options)
+        .map_err(|error| format!("Invalid SVG: {error}"))?;
+    if has_image.load(std::sync::atomic::Ordering::Relaxed) {
+        return Err("SVG snippets cannot reference images".into());
+    }
+    Ok(tree.to_string(&resvg::usvg::WriteOptions::default()))
+}
+
+fn svg_image(
+    svg: &mut String,
+    source: &str,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    class: &str,
+) -> Result<(), String> {
+    let source = snippet(source)?;
+    let mut encoded = String::new();
+    for byte in source.bytes() {
+        write!(encoded, "%{byte:02X}").unwrap();
+    }
+    writeln!(svg, "<image class=\"{class}\" x=\"{x}\" y=\"{y}\" width=\"{width}\" height=\"{height}\" preserveAspectRatio=\"xMidYMid meet\" href=\"data:image/svg+xml,{encoded}\"/>").unwrap();
+    Ok(())
+}
+
 struct RhythmNote {
     glyph: ttf_parser::GlyphId,
     bounds: ttf_parser::Rect,
@@ -258,6 +317,9 @@ fn callout_lines(callout: &Callout) -> Vec<String> {
 }
 
 fn callout_size(callout: &Callout) -> (f32, f32) {
+    if let Some(svg) = callout.svg.as_ref().filter(|_| callout.svg_enabled) {
+        return (f32::from(svg.width), f32::from(svg.height));
+    }
     let lines = callout_lines(callout);
     let width = lines
         .iter()
@@ -269,9 +331,16 @@ fn callout_size(callout: &Callout) -> (f32, f32) {
     (width.max(20.0), lines.len() as f32 * 16.0 + 8.0)
 }
 
-fn draw_callout(svg: &mut String, callout: &Callout, center_x: f32, top: f32, target: &str) {
+fn draw_callout(
+    svg: &mut String,
+    callout: &Callout,
+    center_x: f32,
+    top: f32,
+    target: &str,
+) -> Result<(), String> {
     let (width, height) = callout_size(callout);
-    let x = center_x - width / 2.0;
+    let x = center_x - width / 2.0 + f32::from(callout.x_offset);
+    let top = top + f32::from(callout.y_offset);
     writeln!(
         svg,
         "<g class=\"callout\" data-target=\"{target}\" data-placement=\"{}\">",
@@ -282,21 +351,26 @@ fn draw_callout(svg: &mut String, callout: &Callout, center_x: f32, top: f32, ta
         }
     )
     .unwrap();
-    if callout.boxed {
-        writeln!(svg, "<rect x=\"{x}\" y=\"{top}\" width=\"{width}\" height=\"{height}\" fill=\"white\" stroke=\"#222\"/>").unwrap();
-    }
-    for (index, line) in callout_lines(callout).iter().enumerate() {
-        text(
-            svg,
-            x + 7.0,
-            top + 16.0 + index as f32 * 16.0,
-            12,
-            width - 14.0,
-            line,
-            "class=\"callout-text\"",
-        );
+    if let Some(image) = callout.svg.as_ref().filter(|_| callout.svg_enabled) {
+        svg_image(svg, &image.source, x, top, width, height, "callout-svg")?;
+    } else {
+        if callout.boxed {
+            writeln!(svg, "<rect x=\"{x}\" y=\"{top}\" width=\"{width}\" height=\"{height}\" fill=\"white\" stroke=\"#222\"/>").unwrap();
+        }
+        for (index, line) in callout_lines(callout).iter().enumerate() {
+            text(
+                svg,
+                x + 7.0,
+                top + 16.0 + index as f32 * 16.0,
+                12,
+                width - 14.0,
+                line,
+                "class=\"callout-text\"",
+            );
+        }
     }
     svg.push_str("</g>\n");
+    Ok(())
 }
 
 #[derive(Default)]
@@ -913,7 +987,7 @@ fn draw_measure(
                 } else {
                     baseline + 30.0 + lanes.bottom_extra
                 };
-                draw_callout(svg, callout, cx, top, "chord");
+                draw_callout(svg, callout, cx, top, "chord")?;
             }
             if let Some(note) = rhythm_note(event.duration, time_signature, music)? {
                 note.draw(svg, music, cx, baseline + rhythm_bottom)?;
@@ -1065,7 +1139,7 @@ fn draw_measure(
         } else {
             baseline + 30.0 + lanes.bottom_extra + lanes.chord_below
         };
-        draw_callout(svg, callout, x + width / 2.0, top, "measure");
+        draw_callout(svg, callout, x + width / 2.0, top, "measure")?;
     }
     svg.push_str("</g>\n");
     Ok(())
@@ -1338,7 +1412,7 @@ fn render_layout(chart: &ChartDocument, scale: f32) -> Result<Vec<String>, Strin
                     score_left + callout_size(callout).0 / 2.0,
                     top,
                     "section",
-                );
+                )?;
             }
             for (offset, column) in columns.iter().take(count).enumerate() {
                 if columns.len() == 8 && offset == 4 {
@@ -1436,7 +1510,7 @@ pub(crate) fn render_pages(chart: &ChartDocument) -> Result<Vec<String>, String>
             }
         }
     }
-    if chart.options.fit_to_page {
+    let mut pages = if chart.options.fit_to_page {
         let mut low = 0.1;
         let mut high = 1.0;
         let mut result = render_layout(chart, low)?;
@@ -1453,7 +1527,7 @@ pub(crate) fn render_pages(chart: &ChartDocument) -> Result<Vec<String>, String>
                 _ => high = mid,
             }
         }
-        Ok(result)
+        result
     } else {
         let pages = render_layout(chart, f32::from(chart.options.scale_percent) / 100.0)?;
         if pages.len() > 1 && !chart.options.allow_multiple_pages {
@@ -1462,8 +1536,39 @@ pub(crate) fn render_pages(chart: &ChartDocument) -> Result<Vec<String>, String>
                 pages.len()
             ));
         }
-        Ok(pages)
+        pages
+    };
+    let (page_width, page_height) = chart.options.page_size.inches();
+    let height = PAGE_WIDTH * page_height / page_width;
+    let page_count = pages.len();
+    for (index, item) in chart.page_svgs.iter().enumerate() {
+        let page_index = usize::from(item.page)
+            .checked_sub(1)
+            .filter(|&page| page < page_count)
+            .ok_or_else(|| {
+                format!(
+                    "Page SVG {} refers to page {}, but the chart has {} page(s).",
+                    index + 1,
+                    item.page,
+                    page_count
+                )
+            })?;
+        let mut overlay = String::new();
+        svg_image(
+            &mut overlay,
+            &item.source,
+            PAGE_WIDTH * item.x_percent / 100.0,
+            height * item.y_percent / 100.0,
+            PAGE_WIDTH * item.width_percent / 100.0,
+            height * item.height_percent / 100.0,
+            "page-svg",
+        )?;
+        let end = pages[page_index]
+            .rfind("</svg>")
+            .ok_or("Rendered page has no closing SVG tag")?;
+        pages[page_index].insert_str(end, &overlay);
     }
+    Ok(pages)
 }
 
 #[cfg(test)]
@@ -1556,6 +1661,110 @@ mod tests {
         }
     }
 
+    #[test]
+    fn svg_callouts_follow_targets_and_offsets() {
+        use crate::model::CalloutSvg;
+        let mut chart = ChartDocument::default();
+        let callout = Callout {
+            svg: Some(CalloutSvg {
+                source: "<rect width=\"100\" height=\"100\" fill=\"red\"/>".into(),
+                width: 40,
+                height: 30,
+            }),
+            svg_enabled: true,
+            ..Callout::default()
+        };
+        chart.sections[0].callout = Some(callout.clone());
+        chart.sections[0].measures[0].callout = Some(callout.clone());
+        chart.sections[0].measures[0].chords[0].callout = Some(callout);
+        let before = render(&chart).unwrap();
+        let positions = |svg: &str| -> Vec<(f32, f32)> {
+            svg.lines()
+                .filter(|line| line.contains("class=\"callout-svg\""))
+                .map(|line| (attribute(line, "x"), attribute(line, "y")))
+                .collect()
+        };
+        let first = positions(&before);
+        assert_eq!(first.len(), 3);
+        let shift = |callout: &mut Callout| {
+            callout.x_offset = 13;
+            callout.y_offset = -9;
+        };
+        shift(chart.sections[0].callout.as_mut().unwrap());
+        shift(chart.sections[0].measures[0].callout.as_mut().unwrap());
+        shift(
+            chart.sections[0].measures[0].chords[0]
+                .callout
+                .as_mut()
+                .unwrap(),
+        );
+        let after = render(&chart).unwrap();
+        for (original, shifted) in first.iter().zip(positions(&after)) {
+            assert!((shifted.0 - original.0 - 13.0).abs() < 0.01);
+            assert!((shifted.1 - original.1 + 9.0).abs() < 0.01);
+        }
+        assert_eq!(after.matches("data-target=\"section\"").count(), 1);
+        assert_eq!(after.matches("data-target=\"measure\"").count(), 1);
+        assert_eq!(after.matches("data-target=\"chord\"").count(), 1);
+        parse(&after).unwrap();
+    }
+
+    #[test]
+    fn page_svgs_are_relative_to_page_and_export_as_vectors() {
+        use crate::model::{PageSize, PageSvg};
+        let mut chart = ChartDocument::default();
+        chart.options.allow_multiple_pages = true;
+        chart.sections[0].measures = vec![chart.sections[0].measures[0].clone(); 240];
+        chart.page_svgs.push(PageSvg {
+                source: "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 10 10\"><rect width=\"10\" height=\"10\" fill=\"red\"/></svg>".into(),
+                page: 2,
+                x_percent: 12.5,
+                y_percent: 20.0,
+                width_percent: 10.0,
+                height_percent: 10.0,
+            });
+        let pages = render_pages(&chart).unwrap();
+        assert!(pages.len() >= 2);
+        assert!(!pages[0].contains("class=\"page-svg\""));
+        let line = pages[1]
+            .lines()
+            .find(|line| line.contains("class=\"page-svg\""))
+            .unwrap();
+        assert_eq!(attribute(line, "x"), 125.0);
+        let y = attribute(line, "y");
+        let tree = parse(&pages[1]).unwrap();
+        let mut pixmap = resvg::tiny_skia::Pixmap::new(1000, 1300).unwrap();
+        resvg::render(
+            &tree,
+            resvg::tiny_skia::Transform::from_scale(
+                1000.0 / tree.size().width(),
+                1000.0 / tree.size().width(),
+            ),
+            &mut pixmap.as_mut(),
+        );
+        assert!(
+            pixmap
+                .pixels()
+                .iter()
+                .any(|p| p.red() > 200 && p.green() < 30 && p.blue() < 30)
+        );
+        let pdf = crate::pdf::render_pages(&pages).unwrap();
+        let pdf_text = String::from_utf8_lossy(&pdf);
+        assert!(pdf.starts_with(b"%PDF-"));
+        assert!(pdf_text.matches("/Subtype /Form").count() > pages.len());
+        assert!(!pdf_text.contains("/Subtype /Image"));
+        chart.options.page_size = PageSize::Legal;
+        chart.options.scale_percent = 80;
+        let pages = render_pages(&chart).unwrap();
+        let line = pages[1]
+            .lines()
+            .find(|line| line.contains("class=\"page-svg\""))
+            .unwrap();
+        assert_eq!(attribute(line, "x"), 125.0);
+        assert!(attribute(line, "y") > y);
+        chart.page_svgs[0].page = u16::MAX;
+        assert!(render_pages(&chart).unwrap_err().contains("refers to page"));
+    }
     fn chord(
         degree: Degree,
         quality: ChordQuality,
@@ -1805,6 +2014,7 @@ mod tests {
             text: "Cue".into(),
             placement: CalloutPlacement::Above,
             boxed: true,
+            ..Callout::default()
         });
         chart.sections[0].measures = vec![measure; 80];
         chart.sections[0].measures[0].ending_start = vec![1];
@@ -2284,6 +2494,7 @@ mod tests {
             text: "After".into(),
             placement: CalloutPlacement::Below,
             boxed: true,
+            ..Callout::default()
         });
         measure.chords[1].marking = ChordMarking::Push;
         chart.sections[0].measures[1].chords[0].marking = ChordMarking::Choke;
@@ -2391,6 +2602,7 @@ mod tests {
             text: "Cue".into(),
             placement: CalloutPlacement::Below,
             boxed: true,
+            ..Callout::default()
         });
         chart.sections[0].measures = vec![measure; 72];
         chart.options.allow_multiple_pages = true;
@@ -2680,11 +2892,13 @@ mod tests {
             text: "Below".into(),
             placement: CalloutPlacement::Below,
             boxed: true,
+            ..Callout::default()
         });
         chart.sections[0].measures[8].callout = Some(Callout {
             text: "Above".into(),
             placement: CalloutPlacement::Above,
             boxed: true,
+            ..Callout::default()
         });
         let svg = render(&chart).unwrap();
         let boxes: Vec<_> = svg
@@ -2760,6 +2974,7 @@ mod tests {
             text: "Cue here".into(),
             placement: CalloutPlacement::Above,
             boxed: true,
+            ..Callout::default()
         });
         let svg = render(&chart).unwrap();
         let centers: Vec<_> = svg
@@ -2917,6 +3132,7 @@ mod tests {
             text: text.to_owned(),
             placement,
             boxed: true,
+            ..Callout::default()
         };
         chart.sections[0].callout =
             Some(make("Section & cue\nsecond line", CalloutPlacement::Above));
@@ -2971,11 +3187,13 @@ mod tests {
             text: "1234567890123456789012345".to_owned(),
             placement: CalloutPlacement::Above,
             boxed: false,
+            ..Callout::default()
         });
         chart.sections[0].measures[24].callout = Some(Callout {
             text: "First line\nSecond line\nThird line".to_owned(),
             placement: CalloutPlacement::Below,
             boxed: true,
+            ..Callout::default()
         });
         let pages = render_pages(&chart).unwrap();
         assert!(pages.len() > 1);
@@ -3015,6 +3233,7 @@ mod tests {
             text: "After section".to_owned(),
             placement: CalloutPlacement::Below,
             boxed: true,
+            ..Callout::default()
         });
         let svg = render(&chart).unwrap();
         let last_baseline = svg
@@ -3175,11 +3394,13 @@ mod tests {
                 text: "After".into(),
                 placement: CalloutPlacement::Below,
                 boxed: true,
+                ..Callout::default()
             });
             chart.sections[1].callout = Some(Callout {
                 text: "Before".into(),
                 placement: CalloutPlacement::Above,
                 boxed: true,
+                ..Callout::default()
             });
             let svg = render(&chart).unwrap();
             let divider = svg
@@ -3212,6 +3433,7 @@ mod tests {
             text: (0..35).map(|_| "line").collect::<Vec<_>>().join("\n"),
             placement: CalloutPlacement::Above,
             boxed: true,
+            ..Callout::default()
         });
         let pages = render_pages(&chart).unwrap();
         assert!(pages.len() > 1);
