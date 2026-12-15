@@ -18,7 +18,7 @@ use crate::{
         LARGE_QUALITY_SIZE, MINOR_SIGN_THICKNESS, MUSIC_QUALITY_HEIGHT, chord_parts,
         duration_notation, marking_glyph, matching_preset, preset_duration, triplet_groups,
     },
-    pdf, svg, theme,
+    musicxml, pdf, svg, theme,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -678,6 +678,7 @@ enum SvgTarget {
 enum ExportFormat {
     Svg,
     Pdf,
+    MusicXml,
 }
 
 impl ExportFormat {
@@ -685,6 +686,7 @@ impl ExportFormat {
         match self {
             Self::Svg => "SVG",
             Self::Pdf => "PDF",
+            Self::MusicXml => "MusicXML",
         }
     }
 }
@@ -794,12 +796,15 @@ impl GigCraftApp {
             ));
             return;
         }
-        let operation = svg::render_pages(&self.chart).and_then(|pages| match format {
-            ExportFormat::Svg => Ok(file_io::export_svg(context.clone(), pages)),
-            ExportFormat::Pdf => {
-                pdf::render_pages(&pages).map(|bytes| file_io::export_pdf(context.clone(), bytes))
-            }
-        });
+        let operation = match format {
+            ExportFormat::Svg => svg::render_pages(&self.chart)
+                .map(|pages| file_io::export_svg(context.clone(), pages)),
+            ExportFormat::Pdf => svg::render_pages(&self.chart)
+                .and_then(|pages| pdf::render_pages(&pages))
+                .map(|bytes| file_io::export_pdf(context.clone(), bytes)),
+            ExportFormat::MusicXml => musicxml::render(&self.chart)
+                .map(|xml| file_io::export_musicxml(context.clone(), xml)),
+        };
         match operation {
             Ok(operation) => self.pending = Some(PendingFile::Export(operation, format)),
             Err(error) => {
@@ -929,10 +934,13 @@ impl GigCraftApp {
             PendingFile::Export(promise, format) => match promise.try_take() {
                 Ok(Ok(FileResult::Saved)) => {
                     #[cfg(not(target_arch = "wasm32"))]
-                    let message = format!("{} exported.", format.label());
+                    let mut message = format!("{} exported.", format.label());
                     #[cfg(target_arch = "wasm32")]
-                    let message =
+                    let mut message =
                         format!("{} download requested. Verify it completed.", format.label());
+                    if format == ExportFormat::MusicXml {
+                        message.push_str(" MusicXML does not include SVG graphics or GigCraft page layout.");
+                    }
                     self.status = Some((false, message));
                 }
                 Ok(Ok(FileResult::Cancelled)) => {}
@@ -976,7 +984,7 @@ impl GigCraftApp {
                         self.start_save(ui.ctx());
                     }
                     ui.menu_button("Export...", |ui| {
-                        for format in [ExportFormat::Svg, ExportFormat::Pdf] {
+                        for format in [ExportFormat::Svg, ExportFormat::Pdf, ExportFormat::MusicXml] {
                             if ui.button(format!("{}...", format.label())).clicked() {
                                 ui.close();
                                 self.start_export(ui.ctx(), format);
@@ -5497,7 +5505,7 @@ mod tests {
     }
 
     #[test]
-    fn export_menu_shows_both_formats_at_minimum_width() {
+    fn export_menu_shows_formats_at_minimum_width() {
         let context = egui::Context::default();
         theme::apply(&context);
         let mut app = app();
@@ -5534,7 +5542,7 @@ mod tests {
             modifiers: egui::Modifiers::NONE,
         }]);
         let output = render(Vec::new());
-        for label in ["SVG...", "PDF..."] {
+        for label in ["SVG...", "PDF...", "MusicXML..."] {
             let (bounds, clip) = output
                 .shapes
                 .iter()
@@ -5554,7 +5562,7 @@ mod tests {
     fn export_does_not_mark_edits_as_saved() {
         let mut app = app();
         app.chart.metadata.title = "Unsaved edits".into();
-        for format in [ExportFormat::Svg, ExportFormat::Pdf] {
+        for format in [ExportFormat::Svg, ExportFormat::Pdf, ExportFormat::MusicXml] {
             app.pending = Some(PendingFile::Export(
                 Promise::from_ready(Ok(FileResult::Saved)),
                 format,
@@ -5573,11 +5581,21 @@ mod tests {
     fn invalid_chart_cannot_start_export() {
         let mut app = app();
         app.chart.metadata.title.clear();
-        for format in [ExportFormat::Svg, ExportFormat::Pdf] {
+        for format in [ExportFormat::Svg, ExportFormat::Pdf, ExportFormat::MusicXml] {
             app.start_export(&egui::Context::default(), format);
             assert!(app.pending.is_none());
             assert!(app.status.as_ref().unwrap().0);
         }
+
+    }
+
+    #[test]
+    fn musicxml_export_reports_unrepresentable_sections_before_opening_a_dialog() {
+        let mut app = app();
+        app.chart.sections[0].measures.clear();
+        app.start_export(&egui::Context::default(), ExportFormat::MusicXml);
+        assert!(app.pending.is_none());
+        assert!(app.status.as_ref().is_some_and(|(error, message)| *error && message.contains("section")));
     }
 
     #[test]
