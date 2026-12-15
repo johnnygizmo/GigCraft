@@ -729,6 +729,12 @@ pub struct GigCraftApp {
     preview_chart: Option<ChartDocument>,
     preview_textures: Vec<egui::TextureHandle>,
     preview_error: Option<String>,
+    #[cfg(target_os = "windows")]
+    midi_drag_requested: bool,
+    #[cfg(target_os = "windows")]
+    midi_drag_reset_pointer: bool,
+    #[cfg(target_os = "windows")]
+    midi_drag_files: Vec<tempfile::TempPath>,
 }
 
 impl GigCraftApp {
@@ -752,6 +758,12 @@ impl GigCraftApp {
             preview_chart: None,
             preview_textures: Vec::new(),
             preview_error: None,
+            #[cfg(target_os = "windows")]
+            midi_drag_requested: false,
+            #[cfg(target_os = "windows")]
+            midi_drag_reset_pointer: false,
+            #[cfg(target_os = "windows")]
+            midi_drag_files: Vec::new(),
         }
     }
 
@@ -1008,6 +1020,15 @@ impl GigCraftApp {
                     });
                     if ui.button("Preview").clicked() {
                         self.preview_open = !self.preview_open;
+                    }
+                    #[cfg(target_os = "windows")]
+                    {
+                        let response = ui
+                            .add(egui::Button::new("Drag MIDI").sense(Sense::click_and_drag()))
+                            .on_hover_text("Drag a MIDI file into another application");
+                        if response.drag_started_by(egui::PointerButton::Primary) {
+                            self.midi_drag_requested = true;
+                        }
                     }
                     if self.is_dirty() {
                         ui.label(RichText::new("Unsaved changes").color(theme::MUTED));
@@ -2793,6 +2814,38 @@ impl eframe::App for GigCraftApp {
             });
         self.handle_chord_shortcuts(ui.ctx());
         self.show_confirmations(ui.ctx());
+        #[cfg(target_os = "windows")]
+        if std::mem::take(&mut self.midi_drag_requested) {
+            match crate::midi_drag::prepare(&self.chart) {
+                Ok(file) => {
+                    let result = crate::midi_drag::start(_frame, &file);
+                    self.midi_drag_files.push(file);
+                    self.midi_drag_reset_pointer = true;
+                    if let Err(error) = result {
+                        self.status = Some((true, error));
+                    }
+                }
+                Err(error) => self.status = Some((true, error)),
+            }
+            ui.ctx().request_repaint();
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        if std::mem::take(&mut self.midi_drag_reset_pointer) {
+            if let Some(pos) = ctx.input(|input| input.pointer.interact_pos()) {
+                input.events.insert(
+                    0,
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                );
+            }
+        }
     }
 }
 
@@ -2868,6 +2921,12 @@ mod tests {
             preview_chart: None,
             preview_textures: Vec::new(),
             preview_error: None,
+            #[cfg(target_os = "windows")]
+            midi_drag_requested: false,
+            #[cfg(target_os = "windows")]
+            midi_drag_reset_pointer: false,
+            #[cfg(target_os = "windows")]
+            midi_drag_files: Vec::new(),
         }
     }
 
@@ -5517,6 +5576,84 @@ mod tests {
             .fold(0.0_f32, f32::max);
         output.textures_delta.clear();
         assert!(right <= 900.0, "toolbar text extends to {right}");
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn midi_drag_handle_requests_drag_only_after_pointer_moves() {
+        let context = egui::Context::default();
+        theme::apply(&context);
+        let mut app = app();
+        let render = |app: &mut GigCraftApp, events| {
+            let mut output = context.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        Pos2::ZERO,
+                        Vec2::new(900.0, 600.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| app.show_toolbar(ui),
+            );
+            output.textures_delta.clear();
+            output
+        };
+        let output = render(&mut app, Vec::new());
+        let position = chart_text_centers(&output, "Drag MIDI")[0];
+        render(
+            &mut app,
+            vec![
+                egui::Event::PointerMoved(position),
+                egui::Event::PointerButton {
+                    pos: position,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        assert!(!app.midi_drag_requested);
+        render(
+            &mut app,
+            vec![egui::Event::PointerMoved(position + Vec2::new(20.0, 0.0))],
+        );
+        assert!(app.midi_drag_requested);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn midi_drag_restores_pointer_release_after_native_drag() {
+        let context = egui::Context::default();
+        let mut app = app();
+        let position = Pos2::new(50.0, 50.0);
+        let mut output = context.run_ui(
+            egui::RawInput {
+                events: vec![egui::Event::PointerButton {
+                    pos: position,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            },
+            |_| {},
+        );
+        output.textures_delta.clear();
+        app.midi_drag_reset_pointer = true;
+        let mut input = egui::RawInput::default();
+        eframe::App::raw_input_hook(&mut app, &context, &mut input);
+        assert!(matches!(
+            input.events.as_slice(),
+            [egui::Event::PointerButton {
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                ..
+            }]
+        ));
+        let mut output = context.run_ui(input, |_| {});
+        output.textures_delta.clear();
+        assert!(!context.input(|input| input.pointer.primary_down()));
     }
 
     #[test]

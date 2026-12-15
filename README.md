@@ -60,6 +60,8 @@ Choose **Export... → MusicXML...** to create a MusicXML 4.0 chord chart with r
 
 MIDI export writes the chart's tempo, meter, chord durations, and pitches. Each chord plays its bass note (slash bass if present, otherwise the root) in C2 and C3, followed by the full chord in root position with its root in the C4 octave. Repeats and numbered endings are expanded into their playback order.
 
+On Windows, drag **Drag MIDI** from the toolbar into a DAW or another application that accepts MIDI files. Each drag creates a temporary `.mid` file with the current chart; GigCraft keeps it until the app closes, so import it before closing GigCraft. The control is not available in the browser or on other desktop platforms. Dragging does not save the editable chart.
+
 The editor warns before replacing unsaved edits and before closing a desktop window with unsaved edits. Browser downloads cannot be confirmed by the app, so verify the download completed; the editor will continue to show the chart as unsaved. Browser autosave and close-tab warnings are not implemented yet.
 
 Chart documents are versioned JSON. Older charts are upgraded on open and marked unsaved. A missing key defaults to C major; a legacy minor key is converted to its relative major without changing the saved chord numbers. Save the chart to retain the upgrade. The library API validates time signatures, section labels, ending brackets, and chord durations before accepting JSON input.
