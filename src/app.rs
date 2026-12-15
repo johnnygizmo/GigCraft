@@ -661,8 +661,17 @@ fn duration_preset_button(
 
 enum PendingFile {
     Open(FileOperation),
+    OpenSvg(FileOperation, SvgTarget),
     Save(FileOperation, ChartDocument),
     Export(FileOperation, ExportFormat),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SvgTarget {
+    Section(usize),
+    Measure(usize, usize),
+    Chord(Selection),
+    Page(usize),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -835,6 +844,65 @@ impl GigCraftApp {
                 Ok(Ok(FileResult::Saved)) => unreachable!("open operation cannot save"),
                 Ok(Err(error)) => self.status = Some((true, error)),
                 Err(promise) => self.pending = Some(PendingFile::Open(promise)),
+            },
+            PendingFile::OpenSvg(promise, target) => match promise.try_take() {
+                Ok(Ok(FileResult::Opened(source))) => {
+                    let source = source.trim_start_matches('\u{feff}').to_owned();
+                    match svg::snippet(&source) {
+                        Err(error) => {
+                            self.status = Some((true, format!("Could not open SVG: {error}")))
+                        }
+                        Ok(_) => {
+                            let destination = match target {
+                                SvgTarget::Section(section) => self
+                                    .chart
+                                    .sections
+                                    .get_mut(section)
+                                    .and_then(|section| section.callout.as_mut())
+                                    .and_then(|callout| callout.svg.as_mut())
+                                    .map(|svg| &mut svg.source),
+                                SvgTarget::Measure(section, measure) => self
+                                    .chart
+                                    .sections
+                                    .get_mut(section)
+                                    .and_then(|section| section.measures.get_mut(measure))
+                                    .and_then(|measure| measure.callout.as_mut())
+                                    .and_then(|callout| callout.svg.as_mut())
+                                    .map(|svg| &mut svg.source),
+                                SvgTarget::Chord(selection) => self
+                                    .chart
+                                    .sections
+                                    .get_mut(selection.section)
+                                    .and_then(|section| section.measures.get_mut(selection.measure))
+                                    .and_then(|measure| measure.chords.get_mut(selection.chord))
+                                    .and_then(|chord| chord.callout.as_mut())
+                                    .and_then(|callout| callout.svg.as_mut())
+                                    .map(|svg| &mut svg.source),
+                                SvgTarget::Page(index) => self
+                                    .chart
+                                    .page_svgs
+                                    .get_mut(index)
+                                    .map(|svg| &mut svg.source),
+                            };
+                            if let Some(destination) = destination {
+                                *destination = source;
+                                self.status = Some((false, "SVG opened.".to_owned()));
+                            } else {
+                                self.status = Some((
+                                    true,
+                                    "Could not open SVG: its destination no longer exists."
+                                        .to_owned(),
+                                ));
+                            }
+                        }
+                    }
+                }
+                Ok(Ok(FileResult::Cancelled)) => {}
+                Ok(Ok(FileResult::Saved)) => unreachable!("open operation cannot save"),
+                Ok(Err(error)) => {
+                    self.status = Some((true, format!("Could not open SVG: {error}")))
+                }
+                Err(promise) => self.pending = Some(PendingFile::OpenSvg(promise, target)),
             },
             PendingFile::Save(promise, snapshot) => match promise.try_take() {
                 Ok(Ok(FileResult::Saved)) => {
@@ -1010,9 +1078,12 @@ impl GigCraftApp {
                                         let target = ChartDrag::Measure { section: section_index, measure: 0 };
                                         chart_drop_target(ui, header.response.rect, target, target, false, &mut drop_target);
                                     }
-                                    ui.push_id(("section_callout", section_index), |ui| {
-                                        callout_editor(ui, "Section callout", &mut section.callout);
-                                    });
+                                    let open_svg = ui.push_id(("section_callout", section_index), |ui| {
+                                        callout_editor(ui, "Section callout", &mut section.callout)
+                                    }).inner;
+                                    if open_svg {
+                                        self.pending = Some(PendingFile::OpenSvg(file_io::open_svg(ui.ctx().clone()), SvgTarget::Section(section_index)));
+                                    }
                                     ui.add_space(10.0);
                                     let available = ui.available_width();
                                     let spacing = 6.0;
@@ -1390,12 +1461,17 @@ impl GigCraftApp {
                         ControlsTab::Chord => self.show_chord_editor(ui),
                         ControlsTab::Measure => self.show_measure_editor(ui),
                         ControlsTab::Options => {
-                            show_chart_options(
+                            if let Some(index) = show_chart_options(
                                 ui,
                                 &mut self.chart.options,
                                 &mut self.chart.page_svgs,
                                 &mut self.options_tab,
-                            );
+                            ) {
+                                self.pending = Some(PendingFile::OpenSvg(
+                                    file_io::open_svg(ui.ctx().clone()),
+                                    SvgTarget::Page(index),
+                                ));
+                            }
                         }
                     });
             });
@@ -1522,7 +1598,12 @@ impl GigCraftApp {
                 ui.selectable_value(&mut event.marking, marking, format!("{marking:?}"));
             }
         });
-        callout_editor(ui, "Chord callout", &mut event.callout);
+        if callout_editor(ui, "Chord callout", &mut event.callout) {
+            self.pending = Some(PendingFile::OpenSvg(
+                file_io::open_svg(ui.ctx().clone()),
+                SvgTarget::Chord(selection),
+            ));
+        }
         ui.label("Duration (quarter-note beats):");
         ui.horizontal_wrapped(|ui| {
             ui.add(egui::DragValue::new(&mut event.duration.numerator).range(1..=64));
@@ -1651,7 +1732,12 @@ impl GigCraftApp {
                 .small()
                 .color(theme::MUTED),
         );
-        callout_editor(ui, "Measure callout", &mut measure.callout);
+        if callout_editor(ui, "Measure callout", &mut measure.callout) {
+            self.pending = Some(PendingFile::OpenSvg(
+                file_io::open_svg(ui.ctx().clone()),
+                SvgTarget::Measure(section, measure_index),
+            ));
+        }
         if ui.button("Remove measure").clicked() {
             self.remove_selected_measure();
         }
@@ -2201,8 +2287,20 @@ fn editor_repeat_label(measure: &Measure) -> String {
     }
 }
 
-fn callout_editor(ui: &mut egui::Ui, label: &str, callout: &mut Option<Callout>) {
+fn svg_source_editor(ui: &mut egui::Ui, source: &mut String) -> bool {
+    let open = ui.button("Open SVG...").clicked();
+    ui.label("SVG markup");
+    ui.add(
+        egui::TextEdit::multiline(source)
+            .desired_rows(3)
+            .desired_width(ui.available_width()),
+    );
+    open
+}
+
+fn callout_editor(ui: &mut egui::Ui, label: &str, callout: &mut Option<Callout>) -> bool {
     ui.push_id(label, |ui| {
+        let mut open = false;
         let mut enabled = callout.is_some();
         if ui.checkbox(&mut enabled, label).changed() {
             *callout = enabled.then(Callout::default);
@@ -2214,12 +2312,7 @@ fn callout_editor(ui: &mut egui::Ui, label: &str, callout: &mut Option<Callout>)
             });
             if callout.svg_enabled {
                 let svg = callout.svg.get_or_insert_with(CalloutSvg::default);
-                ui.label("SVG markup");
-                ui.add(
-                    egui::TextEdit::multiline(&mut svg.source)
-                        .desired_rows(3)
-                        .desired_width(ui.available_width()),
-                );
+                open = svg_source_editor(ui, &mut svg.source);
                 ui.horizontal_wrapped(|ui| {
                     ui.label("Width");
                     ui.add(egui::DragValue::new(&mut svg.width).range(1..=1000));
@@ -2249,7 +2342,9 @@ fn callout_editor(ui: &mut egui::Ui, label: &str, callout: &mut Option<Callout>)
                 ui.label("SVG units");
             });
         }
-    });
+        open
+    })
+    .inner
 }
 
 fn show_metadata(ui: &mut egui::Ui, metadata: &mut ChartMetadata) {
@@ -2365,7 +2460,8 @@ fn show_chart_options(
     options: &mut ChartOptions,
     page_svgs: &mut Vec<PageSvg>,
     tab: &mut OptionsTab,
-) {
+) -> Option<usize> {
+    let mut open_svg = None;
     ui.label(
         RichText::new("CHART OPTIONS")
             .small()
@@ -2463,12 +2559,9 @@ fn show_chart_options(
                             remove = Some(index);
                         }
                     });
-                    ui.label("SVG markup");
-                    ui.add(
-                        egui::TextEdit::multiline(&mut item.source)
-                            .desired_rows(3)
-                            .desired_width(ui.available_width()),
-                    );
+                    if svg_source_editor(ui, &mut item.source) {
+                        open_svg = Some(index);
+                    }
                     ui.horizontal_wrapped(|ui| {
                         ui.label("Page");
                         ui.add(egui::DragValue::new(&mut item.page).range(1..=u16::MAX));
@@ -2559,6 +2652,7 @@ fn show_chart_options(
             });
         }
     }
+    open_svg
 }
 
 fn rasterize_preview(svg: &str) -> Result<egui::ColorImage, String> {
@@ -3769,7 +3863,9 @@ mod tests {
                     events,
                     ..Default::default()
                 },
-                |ui| callout_editor(ui, "Chord callout", callout),
+                |ui| {
+                    callout_editor(ui, "Chord callout", callout);
+                },
             );
             output.textures_delta.clear();
             output
@@ -3817,6 +3913,85 @@ mod tests {
             callout.unwrap().svg.unwrap().source,
             "<rect width=\"50\" height=\"50\"/>"
         );
+    }
+
+    #[test]
+    fn svg_open_buttons_identify_the_requested_item() {
+        fn render(
+            context: &egui::Context,
+            callout: &mut Option<Callout>,
+            pages: &mut Vec<PageSvg>,
+            page_mode: bool,
+            events: Vec<egui::Event>,
+        ) -> (egui::FullOutput, Option<SvgTarget>) {
+            let mut action = None;
+            let mut output = context.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        Pos2::ZERO,
+                        Vec2::new(700.0, 1000.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    if page_mode {
+                        action = show_chart_options(
+                            ui,
+                            &mut ChartOptions::default(),
+                            pages,
+                            &mut OptionsTab::Page,
+                        )
+                        .map(SvgTarget::Page);
+                    } else if callout_editor(ui, "Section callout", callout) {
+                        action = Some(SvgTarget::Section(0));
+                    }
+                },
+            );
+            output.textures_delta.clear();
+            (output, action)
+        }
+        let context = egui::Context::default();
+        let mut callout = Some(Callout {
+            svg_enabled: true,
+            ..Callout::default()
+        });
+        let mut pages = vec![PageSvg::default(), PageSvg::default()];
+        for (page_mode, button, expected) in [
+            (false, 0, SvgTarget::Section(0)),
+            (true, 1, SvgTarget::Page(1)),
+        ] {
+            let (output, _) = render(&context, &mut callout, &mut pages, page_mode, vec![]);
+            let pos = chart_text_centers(&output, "Open SVG...")[button];
+            render(
+                &context,
+                &mut callout,
+                &mut pages,
+                page_mode,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+            let (_, action) = render(
+                &context,
+                &mut callout,
+                &mut pages,
+                page_mode,
+                vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+            assert_eq!(action, Some(expected));
+        }
     }
 
     #[test]
@@ -4493,7 +4668,9 @@ mod tests {
                     events,
                     ..Default::default()
                 },
-                |ui| show_chart_options(ui, &mut options, &mut page_svgs, &mut tab),
+                |ui| {
+                    show_chart_options(ui, &mut options, &mut page_svgs, &mut tab);
+                },
             );
             output.textures_delta.clear();
             output
@@ -4528,7 +4705,9 @@ mod tests {
                     events,
                     ..Default::default()
                 },
-                |ui| show_chart_options(ui, &mut options, &mut page_svgs, &mut tab),
+                |ui| {
+                    show_chart_options(ui, &mut options, &mut page_svgs, &mut tab);
+                },
             );
             output.textures_delta.clear();
             output
@@ -5742,6 +5921,102 @@ mod tests {
         assert_eq!(app.chart, original);
         assert!(app.is_dirty());
         assert!(matches!(app.status, Some((true, _))));
+    }
+
+    #[test]
+    fn svg_file_import_targets_and_errors_preserve_existing_content() {
+        let mut app = app();
+        let callout = Callout {
+            svg_enabled: true,
+            svg: Some(CalloutSvg {
+                source: "<circle r=\"5\"/>".into(),
+                ..CalloutSvg::default()
+            }),
+            ..Callout::default()
+        };
+        app.chart.sections[0].callout = Some(callout.clone());
+        app.chart.sections[0].measures[0].callout = Some(callout.clone());
+        app.chart.sections[0].measures[0].chords[0].callout = Some(callout);
+        app.chart.page_svgs.push(PageSvg::default());
+        let selection = Selection {
+            section: 0,
+            measure: 0,
+            chord: 0,
+        };
+        let source = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 10 10\"><rect width=\"10\" height=\"10\"/></svg>";
+        for target in [
+            SvgTarget::Section(0),
+            SvgTarget::Measure(0, 0),
+            SvgTarget::Chord(selection),
+            SvgTarget::Page(0),
+        ] {
+            app.pending = Some(PendingFile::OpenSvg(
+                Promise::from_ready(Ok(FileResult::Opened(format!("\u{feff}{source}")))),
+                target,
+            ));
+            app.finish_file_operation();
+            assert!(app.status.as_ref().is_some_and(|(error, _)| !error));
+        }
+        let section = &app.chart.sections[0];
+        assert_eq!(
+            section
+                .callout
+                .as_ref()
+                .unwrap()
+                .svg
+                .as_ref()
+                .unwrap()
+                .source,
+            source
+        );
+        assert_eq!(
+            section.measures[0]
+                .callout
+                .as_ref()
+                .unwrap()
+                .svg
+                .as_ref()
+                .unwrap()
+                .source,
+            source
+        );
+        assert_eq!(
+            section.measures[0].chords[0]
+                .callout
+                .as_ref()
+                .unwrap()
+                .svg
+                .as_ref()
+                .unwrap()
+                .source,
+            source
+        );
+        assert_eq!(app.chart.page_svgs[0].source, source);
+        assert!(app.is_dirty());
+        let original = app.chart.clone();
+        for result in [
+            Ok(FileResult::Opened("<svg".into())),
+            Ok(FileResult::Cancelled),
+            Err("read failed".into()),
+        ] {
+            let cancelled = matches!(&result, Ok(FileResult::Cancelled));
+            app.pending = Some(PendingFile::OpenSvg(
+                Promise::from_ready(result),
+                SvgTarget::Page(0),
+            ));
+            app.finish_file_operation();
+            assert_eq!(app.chart, original);
+            if !cancelled {
+                assert!(app.status.as_ref().is_some_and(|(error, _)| *error));
+            }
+        }
+        app.pending = Some(PendingFile::OpenSvg(
+            Promise::from_ready(Ok(FileResult::Opened(source.into()))),
+            SvgTarget::Page(99),
+        ));
+        app.finish_file_operation();
+        assert!(app.status.as_ref().unwrap().1.contains("destination"));
+        assert_eq!(app.chart, original);
     }
 
     #[test]

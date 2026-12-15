@@ -9,11 +9,23 @@ pub enum FileResult {
 
 pub type FileOperation = Promise<Result<FileResult, String>>;
 
-#[cfg(not(target_arch = "wasm32"))]
 pub fn open(context: egui::Context) -> FileOperation {
-    Promise::spawn_thread("open-chart", move || {
+    open_text(context, "GigCraft chart", "json")
+}
+
+pub fn open_svg(context: egui::Context) -> FileOperation {
+    open_text(context, "SVG image", "svg")
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn open_text(
+    context: egui::Context,
+    filter: &'static str,
+    extension: &'static str,
+) -> FileOperation {
+    Promise::spawn_thread("open-file", move || {
         let result = match rfd::FileDialog::new()
-            .add_filter("GigCraft chart", &["json"])
+            .add_filter(filter, &[extension])
             .pick_file()
         {
             Some(path) => std::fs::read_to_string(&path)
@@ -113,10 +125,14 @@ fn save_bytes(
 }
 
 #[cfg(target_arch = "wasm32")]
-pub fn open(context: egui::Context) -> FileOperation {
+fn open_text(
+    context: egui::Context,
+    filter: &'static str,
+    extension: &'static str,
+) -> FileOperation {
     Promise::spawn_local(async move {
         let result = if let Some(file) = rfd::AsyncFileDialog::new()
-            .add_filter("GigCraft chart", &["json"])
+            .add_filter(filter, &[extension])
             .pick_file()
             .await
         {
