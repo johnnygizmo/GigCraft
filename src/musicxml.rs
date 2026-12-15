@@ -2,9 +2,8 @@ use std::fmt::Write;
 
 use crate::{
     model::{
-        Accidental, BeatDuration, Callout, CalloutPlacement, ChartDocument, ChordDisplay,
-        ChordMarking, ChordQuality, ChordSymbol, Degree, Letter, MusicalKey, NoteValue,
-        ScaleDegree,
+        Accidental, BeatDuration, Callout, CalloutPlacement, ChartDocument, ChordMarking,
+        ChordQuality, ChordSymbol, Letter, MusicalKey, NoteValue, ScaleDegree,
     },
     notation::{DurationModifier, matching_preset, triplet_groups},
 };
@@ -81,18 +80,6 @@ fn fifths(key: &MusicalKey) -> i8 {
     base + 7 * accidental(key.tonic.accidental)
 }
 
-fn number(degree: Degree) -> u8 {
-    match degree {
-        Degree::One => 1,
-        Degree::Two => 2,
-        Degree::Three => 3,
-        Degree::Four => 4,
-        Degree::Five => 5,
-        Degree::Six => 6,
-        Degree::Seven => 7,
-    }
-}
-
 fn note_type(value: NoteValue) -> &'static str {
     match value {
         NoteValue::Whole => "whole",
@@ -139,26 +126,17 @@ fn quality(value: ChordQuality) -> (&'static str, Option<(u8, i8)>) {
     }
 }
 
-fn pitch_element(xml: &mut String, prefix: &str, degree: ScaleDegree, chart: &ChartDocument) {
-    let (letter, alter) = degree.note_components(&chart.metadata.preferred_key);
-    let numbers = chart.options.chord_display == ChordDisplay::Degrees;
-    if numbers {
-        write!(
-            xml,
-            "<{prefix}-step text=\"{degree}\">{letter:?}</{prefix}-step>"
-        )
-        .unwrap();
-    } else {
-        write!(xml, "<{prefix}-step>{letter:?}</{prefix}-step>").unwrap();
-    }
+fn pitch_element(xml: &mut String, prefix: &str, degree: ScaleDegree, key: &MusicalKey) {
+    let (letter, alter) = degree.note_components(key);
+    write!(xml, "<{prefix}-step>{letter:?}</{prefix}-step>").unwrap();
     if alter != 0 {
-        let hidden = if numbers { " print-object=\"no\"" } else { "" };
-        write!(xml, "<{prefix}-alter{hidden}>{alter}</{prefix}-alter>").unwrap();
+        write!(xml, "<{prefix}-alter>{alter}</{prefix}-alter>").unwrap();
     }
 }
 
 fn harmony(xml: &mut String, chord: &ChordSymbol, chart: &ChartDocument) -> Result<(), String> {
     xml.push_str("<harmony>");
+    let key = &chart.metadata.preferred_key;
     match chord {
         ChordSymbol::NoChord => {
             xml.push_str(
@@ -170,24 +148,9 @@ fn harmony(xml: &mut String, chord: &ChordSymbol, chart: &ChartDocument) -> Resu
             quality: kind,
             bass,
         } => {
-            if chart.options.chord_display == ChordDisplay::Degrees {
-                write!(
-                    xml,
-                    "<numeral><numeral-root text=\"{}\">{}</numeral-root>",
-                    number(root.degree),
-                    number(root.degree)
-                )
-                .unwrap();
-                let alter = accidental(root.accidental);
-                if alter != 0 {
-                    write!(xml, "<numeral-alter>{alter}</numeral-alter>").unwrap();
-                }
-                xml.push_str("</numeral>");
-            } else {
-                xml.push_str("<root>");
-                pitch_element(xml, "root", *root, chart);
-                xml.push_str("</root>");
-            }
+            xml.push_str("<root>");
+            pitch_element(xml, "root", *root, key);
+            xml.push_str("</root>");
             let (kind_value, added) = quality(*kind);
             write!(
                 xml,
@@ -197,7 +160,7 @@ fn harmony(xml: &mut String, chord: &ChordSymbol, chart: &ChartDocument) -> Resu
             .unwrap();
             if let Some(bass) = bass {
                 xml.push_str("<bass>");
-                pitch_element(xml, "bass", *bass, chart);
+                pitch_element(xml, "bass", *bass, key);
                 xml.push_str("</bass>");
             }
             if let Some((degree, alter)) = added {
@@ -468,11 +431,6 @@ pub(crate) fn render(chart: &ChartDocument) -> Result<String, String> {
                 callout(&mut xml, &section.callout)?;
             }
             if measure.close_repeat || measure.ending_end {
-                if measure.close_repeat && !ending_numbers.is_empty() && measure.repeat_count > 1 {
-                    return Err(format!(
-                        "Measure {measure_number}: MusicXML cannot specify an additional repeat count inside an ending."
-                    ));
-                }
                 xml.push_str("<barline location=\"right\">");
                 if measure.ending_end {
                     if ending_numbers.is_empty() {
@@ -481,15 +439,22 @@ pub(crate) fn render(chart: &ChartDocument) -> Result<String, String> {
                     write!(xml, "<ending number=\"{ending_numbers}\" type=\"stop\"/>").unwrap();
                 }
                 if measure.close_repeat {
+                    if measure.repeat_count == 0 {
+                        return Err(format!("Measure {measure_number} has a zero repeat count."));
+                    }
                     if ending_numbers.is_empty() {
                         write!(
                             xml,
                             "<repeat direction=\"backward\" times=\"{}\"/>",
-                            u32::from(measure.repeat_count) + 1
+                            measure.repeat_count
                         )
                         .unwrap();
-                    } else {
+                    } else if measure.repeat_count == 2 {
                         xml.push_str("<repeat direction=\"backward\"/>");
+                    } else {
+                        return Err(format!(
+                            "Measure {measure_number}: MusicXML cannot specify a total play count other than two for a repeat inside an ending."
+                        ));
                     }
                 }
                 xml.push_str("</barline>\n");
@@ -508,7 +473,8 @@ pub(crate) fn render(chart: &ChartDocument) -> Result<String, String> {
 mod tests {
     use super::*;
     use crate::model::{
-        Callout, ChordEvent, Measure, PageSvg, PitchClass, Section, Tempo, TimeSignature,
+        Callout, ChordDisplay, ChordEvent, Degree, Measure, PageSvg, PitchClass, Section, Tempo,
+        TimeSignature,
     };
 
     fn event(chord: ChordSymbol, numerator: u64, denominator: u64) -> ChordEvent {
@@ -548,7 +514,7 @@ mod tests {
         let mut measure = Measure {
             open_repeat: true,
             close_repeat: true,
-            repeat_count: 1,
+            repeat_count: 2,
             coda: true,
             ending_start: vec![1, 2],
             ending_end: true,
@@ -582,12 +548,12 @@ mod tests {
         assert!(xml.contains("<fifths>6</fifths>"));
         assert!(xml.contains("<beats>3</beats><beat-type>4</beat-type>"));
         assert!(xml.contains("<sound tempo=\"60\"/>"));
-        assert!(xml.contains(
-            "<numeral-root text=\"3\">3</numeral-root><numeral-alter>-1</numeral-alter>"
-        ));
-        assert!(xml.contains(
-            "<bass-step text=\"#5\">C</bass-step><bass-alter print-object=\"no\">2</bass-alter>"
-        ));
+        assert!(xml.contains("<root><root-step>A</root-step></root>"));
+        assert!(xml.contains("<bass><bass-step>C</bass-step><bass-alter>2</bass-alter></bass>"));
+        assert_eq!(xml.matches("<repeat direction=\"backward\"").count(), 2);
+        assert!(xml.contains("<repeat direction=\"backward\" times=\"2\"/>"));
+        assert!(!xml.contains("<repeat direction=\"backward\" times=\"1\"/>"));
+        assert!(!xml.contains("<numeral>"));
         assert!(xml.contains("<kind text=\"7b9\">dominant</kind>"));
         assert!(xml.contains("<degree-value>9</degree-value><degree-alter>-1</degree-alter>"));
         assert!(xml.contains("<kind text=\"N.C.\">none</kind>"));
@@ -597,7 +563,7 @@ mod tests {
         assert!(xml.contains("<dot/>"));
         assert!(xml.contains("<ending number=\"1,2\" type=\"start\"/>"));
         assert!(xml.contains("<ending number=\"1,2\" type=\"stop\"/>"));
-        assert!(xml.contains("<repeat direction=\"backward\" times=\"3\"/>"));
+        assert!(xml.contains("<repeat direction=\"backward\" times=\"2\"/>"));
         assert!(xml.contains("<coda/>"));
         assert!(xml.contains("<words enclosure=\"rectangle\">cue &amp; go</words>"));
         assert!(xml.contains("<words>Push</words>"));
@@ -642,6 +608,24 @@ mod tests {
     }
 
     #[test]
+    fn exports_repeat_counts_as_total_plays() {
+        let mut chart = ChartDocument::default();
+        chart.sections[0].measures[0].close_repeat = true;
+        chart.sections[0].measures[0].repeat_count = 1;
+        assert!(
+            render(&chart)
+                .unwrap()
+                .contains("<repeat direction=\"backward\" times=\"1\"/>")
+        );
+        chart.sections[0].measures[0].repeat_count = 2;
+        assert!(
+            render(&chart)
+                .unwrap()
+                .contains("<repeat direction=\"backward\" times=\"2\"/>")
+        );
+    }
+
+    #[test]
     fn invalid_or_unrepresentable_musicxml_fails_explicitly() {
         let mut chart = ChartDocument::default();
         chart.sections[0].measures[0].chords[0].duration =
@@ -658,8 +642,14 @@ mod tests {
         });
         assert!(
             render(&chart)
+                .unwrap()
+                .contains("<repeat direction=\"backward\"/>")
+        );
+        chart.sections[0].measures[0].repeat_count = 3;
+        assert!(
+            render(&chart)
                 .unwrap_err()
-                .contains("repeat count inside an ending")
+                .contains("total play count other than two")
         );
         chart.sections = vec![Section {
             name: "Bad\u{1}".into(),

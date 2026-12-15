@@ -7,18 +7,20 @@ use eframe::egui::{
 
 use crate::{
     file_io::{self, FileOperation, FileResult},
+    midi,
     model::{
         Accidental, BeatDuration, Callout, CalloutPlacement, CalloutSvg, ChartDocument,
         ChartMetadata, ChartOptions, ChordDisplay, ChordEvent, ChordMarking, ChordQuality,
         ChordSymbol, Degree, HeadingPlacement, KeyMode, Letter, Measure, MusicalKey, NoteValue,
         PageSize, PageSvg, ScaleDegree, SymbolStyle, Tempo,
     },
+    musicxml,
     notation::{
         AUGMENTATION_DOT_GAP_EM, ChordPartKind, DURATION_PRESETS, DurationModifier, DurationPreset,
         LARGE_QUALITY_SIZE, MINOR_SIGN_THICKNESS, MUSIC_QUALITY_HEIGHT, chord_parts,
         duration_notation, marking_glyph, matching_preset, preset_duration, triplet_groups,
     },
-    musicxml, pdf, svg, theme,
+    pdf, svg, theme,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -679,6 +681,7 @@ enum ExportFormat {
     Svg,
     Pdf,
     MusicXml,
+    Midi,
 }
 
 impl ExportFormat {
@@ -687,6 +690,7 @@ impl ExportFormat {
             Self::Svg => "SVG",
             Self::Pdf => "PDF",
             Self::MusicXml => "MusicXML",
+            Self::Midi => "MIDI",
         }
     }
 }
@@ -804,11 +808,17 @@ impl GigCraftApp {
                 .map(|bytes| file_io::export_pdf(context.clone(), bytes)),
             ExportFormat::MusicXml => musicxml::render(&self.chart)
                 .map(|xml| file_io::export_musicxml(context.clone(), xml)),
+            ExportFormat::Midi => {
+                midi::render(&self.chart).map(|midi| file_io::export_midi(context.clone(), midi))
+            }
         };
         match operation {
             Ok(operation) => self.pending = Some(PendingFile::Export(operation, format)),
             Err(error) => {
-                self.status = Some((true, format!("Could not render {}: {error}", format.label())))
+                self.status = Some((
+                    true,
+                    format!("Could not render {}: {error}", format.label()),
+                ))
             }
         }
     }
@@ -984,7 +994,12 @@ impl GigCraftApp {
                         self.start_save(ui.ctx());
                     }
                     ui.menu_button("Export...", |ui| {
-                        for format in [ExportFormat::Svg, ExportFormat::Pdf, ExportFormat::MusicXml] {
+                        for format in [
+                            ExportFormat::Svg,
+                            ExportFormat::Pdf,
+                            ExportFormat::MusicXml,
+                            ExportFormat::Midi,
+                        ] {
                             if ui.button(format!("{}...", format.label())).clicked() {
                                 ui.close();
                                 self.start_export(ui.ctx(), format);
@@ -1705,7 +1720,7 @@ impl GigCraftApp {
         ui.checkbox(&mut measure.close_repeat, "Close repeat");
         if measure.close_repeat {
             ui.horizontal_wrapped(|ui| {
-                ui.label("Additional repeats");
+                ui.label("Total times played");
                 ui.add(egui::DragValue::new(&mut measure.repeat_count).range(1..=u16::MAX));
             });
         }
@@ -4166,7 +4181,7 @@ mod tests {
     }
 
     #[test]
-    fn editor_repeat_count_is_hidden_for_one_additional_repeat() {
+    fn editor_repeat_count_is_hidden_for_one_total_play() {
         let mut measure = Measure::default();
         assert_eq!(editor_repeat_label(&measure), ":|");
         measure.repeat_count = 2;
@@ -5542,7 +5557,7 @@ mod tests {
             modifiers: egui::Modifiers::NONE,
         }]);
         let output = render(Vec::new());
-        for label in ["SVG...", "PDF...", "MusicXML..."] {
+        for label in ["SVG...", "PDF...", "MusicXML...", "MIDI..."] {
             let (bounds, clip) = output
                 .shapes
                 .iter()
@@ -5562,7 +5577,12 @@ mod tests {
     fn export_does_not_mark_edits_as_saved() {
         let mut app = app();
         app.chart.metadata.title = "Unsaved edits".into();
-        for format in [ExportFormat::Svg, ExportFormat::Pdf, ExportFormat::MusicXml] {
+        for format in [
+            ExportFormat::Svg,
+            ExportFormat::Pdf,
+            ExportFormat::MusicXml,
+            ExportFormat::Midi,
+        ] {
             app.pending = Some(PendingFile::Export(
                 Promise::from_ready(Ok(FileResult::Saved)),
                 format,
@@ -5581,12 +5601,16 @@ mod tests {
     fn invalid_chart_cannot_start_export() {
         let mut app = app();
         app.chart.metadata.title.clear();
-        for format in [ExportFormat::Svg, ExportFormat::Pdf, ExportFormat::MusicXml] {
+        for format in [
+            ExportFormat::Svg,
+            ExportFormat::Pdf,
+            ExportFormat::MusicXml,
+            ExportFormat::Midi,
+        ] {
             app.start_export(&egui::Context::default(), format);
             assert!(app.pending.is_none());
             assert!(app.status.as_ref().unwrap().0);
         }
-
     }
 
     #[test]
@@ -5595,7 +5619,11 @@ mod tests {
         app.chart.sections[0].measures.clear();
         app.start_export(&egui::Context::default(), ExportFormat::MusicXml);
         assert!(app.pending.is_none());
-        assert!(app.status.as_ref().is_some_and(|(error, message)| *error && message.contains("section")));
+        assert!(
+            app.status
+                .as_ref()
+                .is_some_and(|(error, message)| *error && message.contains("section"))
+        );
     }
 
     #[test]

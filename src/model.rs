@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-pub const CURRENT_SCHEMA_VERSION: u16 = 10;
+pub const CURRENT_SCHEMA_VERSION: u16 = 11;
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -51,12 +51,29 @@ impl Default for ChartDocument {
 impl ChartDocument {
     pub fn from_json(json: &str) -> Result<Self, ChartFileError> {
         let mut chart: Self = serde_json::from_str(json)?;
+        if (1..=10).contains(&chart.schema_version) {
+            for (section_index, section) in chart.sections.iter_mut().enumerate() {
+                for (measure_index, measure) in section.measures.iter_mut().enumerate() {
+                    if measure.close_repeat && measure.repeat_count > 0 {
+                        let Some(total_plays) = measure.repeat_count.checked_add(1) else {
+                            return Err(ChartFileError::Validation(vec![ValidationIssue::new(
+                                format!(
+                                    "sections[{section_index}].measures[{measure_index}].repeat_count"
+                                ),
+                                "cannot migrate the old additional-repeat count to total plays",
+                            )]));
+                        };
+                        measure.repeat_count = total_plays;
+                    }
+                }
+            }
+        }
         if chart.schema_version == 1 && chart.metadata.preferred_key.mode == KeyMode::Minor {
             let key = &mut chart.metadata.preferred_key;
             key.tonic = key.tonic.relative_major();
             key.mode = KeyMode::Major;
         }
-        if (1..=9).contains(&chart.schema_version) {
+        if (1..=10).contains(&chart.schema_version) {
             chart.schema_version = CURRENT_SCHEMA_VERSION;
         }
         let issues = chart.validate();
@@ -1650,6 +1667,7 @@ mod tests {
         ] {
             value["options"].as_object_mut().unwrap().remove(field);
         }
+
         value["sections"][0]["measures"][0]
             .as_object_mut()
             .unwrap()
@@ -1660,6 +1678,27 @@ mod tests {
             ChartDocument::from_json(&restored.to_json().unwrap()).unwrap(),
             restored
         );
+    }
+
+    #[test]
+    fn version_ten_migrates_repeat_counts_from_additional_to_total_plays() {
+        let mut value = serde_json::to_value(ChartDocument::default()).unwrap();
+        value["schema_version"] = serde_json::json!(10);
+        value["sections"][0]["measures"][0]["close_repeat"] = serde_json::json!(true);
+        value["sections"][0]["measures"][0]["repeat_count"] = serde_json::json!(2);
+        let restored = ChartDocument::from_json(&value.to_string()).unwrap();
+        assert_eq!(restored.schema_version, CURRENT_SCHEMA_VERSION);
+        assert_eq!(restored.sections[0].measures[0].repeat_count, 3);
+    }
+
+    #[test]
+    fn version_ten_rejects_repeat_counts_that_cannot_be_migrated() {
+        let mut value = serde_json::to_value(ChartDocument::default()).unwrap();
+        value["schema_version"] = serde_json::json!(10);
+        value["sections"][0]["measures"][0]["close_repeat"] = serde_json::json!(true);
+        value["sections"][0]["measures"][0]["repeat_count"] = serde_json::json!(u16::MAX);
+        let error = ChartDocument::from_json(&value.to_string()).unwrap_err();
+        assert!(error.to_string().contains("cannot migrate"));
     }
 
     #[test]

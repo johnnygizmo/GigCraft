@@ -60,6 +60,11 @@ pub fn export_musicxml(context: egui::Context, xml: String) -> FileOperation {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+pub fn export_midi(context: egui::Context, midi: Vec<u8>) -> FileOperation {
+    save_bytes(context, midi, "MIDI file", "mid", "chart.mid")
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub fn export_svg(context: egui::Context, pages: Vec<String>) -> FileOperation {
     Promise::spawn_thread("export-svg", move || {
         let result = match rfd::FileDialog::new()
@@ -192,6 +197,15 @@ pub fn export_musicxml(context: egui::Context, xml: String) -> FileOperation {
     Promise::spawn_local(async move {
         let result = download(xml.as_bytes(), "application/vnd.recordare.musicxml+xml", "chart.musicxml")
             .map(|()| FileResult::Saved);
+        context.request_repaint();
+        result
+    })
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn export_midi(context: egui::Context, midi: Vec<u8>) -> FileOperation {
+    Promise::spawn_local(async move {
+        let result = download(&midi, "audio/midi", "chart.mid").map(|()| FileResult::Saved);
         context.request_repaint();
         result
     })
